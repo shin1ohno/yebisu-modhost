@@ -6,8 +6,9 @@ render target is required. Herdr, herdr-core and herdr-app are never modified,
 launched, signalled, or contacted.
 
 The prototype takes an **isolated, copied bundle home** and writes snapshots
-to a separate output directory. It has no daemon, service installation,
-approval store, SSH transport, attach command, or interactive client. Installation
+to a separate output directory, or serves one copy over stdio with `attach`
+(below). It has no daemon, service installation, approval store, or interactive
+client. Installation
 and updates remain the owner's responsibility; the accepted production plan is
 `cargo install` through the setup cookbook, not GitHub Release binaries.
 
@@ -32,7 +33,9 @@ python3 crates/yebisu-modhost/scripts/measure.py \
 The Herdr adapter supplies one explicitly synthetic space and tab (no live sessions,
 focused repository or agents), a fixed palette, and ephemeral shared state.
 `exec`, `hc`, filesystem operations, client commands/overlays/toasts return
-explicit errors; `nextCommand` waits without polling. These captures demonstrate
+explicit errors (attached, `exec("open", [https URL])` and the gateway calls
+with a wire mapping reach the renderer instead); `nextCommand` waits without
+polling. These captures demonstrate
 VM initialization, layout and snapshot export, not git operations, reviews sent
 to agents, or compatibility with every screen of these mods.
 
@@ -63,8 +66,53 @@ an interactive adapter supplies a negotiated action catalog. The gateway calls (
 connection, so each fails with A13's explicit `no_operating_connection`.
 `inspect` performs Hello/HelloAck with the reflection-table digests the
 capture recorded (a mismatch is refused) and adopts the publication through
-`yebisu-mod-renderer` under the negotiated limits. Live transport, the
-herdr-app argument mappings and device requests remain in the root TODO.md.
+`yebisu-mod-renderer` under the negotiated limits. The herdr-app argument
+mappings and the shell's own clipboard and open-URL calls remain in the root
+TODO.md.
+
+## Attach over stdio
+
+`yebisu-modhost attach --proto 1 <isolated-home> <state-directory> <mod>` serves
+one copy of one mod to the renderer at the other end of stdin and stdout, in the
+wire's frames: JSON control messages on channel 0 and publication bytes as
+numbered chunks on data channels. In the design, attach relays stdio to the
+resident `serve`; until serve exists, attach hosts the copy in its own process.
+The state directory holds the mod's storage and SVG sidecars and is never sent.
+
+- **Handshake.** The first frame must be a session-scoped Hello within 5 s. The
+  runner answers with `answer_hello` and its own reflection-table digests; a
+  mismatch or a missing required feature is refused before any mod code loads,
+  and the process exits non-zero. Before HelloAck the renderer knows neither
+  boot nor epoch, so its Hello envelope carries placeholders; the runner takes
+  the host and client the Hello names and stamps every later envelope with them
+  and its own boot and epoch. The HelloAck envelope's `owner_fence` is the
+  copy's fence.
+- **Publications.** Each changed frame is sent uncompressed (protocol 1
+  negotiates no compression) as PublishBegin, numbered chunks on a new data
+  channel, then PublishCommit after the last chunk. Control frames go first
+  between any two chunks. Each data channel starts with 256 KiB of credit,
+  counted per chunk frame payload as it is sent and returned by the renderer's
+  CREDIT frames. A publication that has not started is replaced by a newer one.
+- **Gateway.** `run`, `setAgentOrder` and `closeOverlay` become
+  GatewayRequests; herdr-app's calls return at once, and the GatewayReply
+  settles the pending request (reported on stderr as
+  `attach: gateway <id> settled: …`).
+- **Device permissions.** A key Action must target the node that tracks the
+  focused element in one of the last eight publications; the runner dispatches
+  the key to the window, and inside the mod's handler `exec("open", [https
+  URL])` retains that Action's OpenUrl permission and sends a DeviceRequest. The
+  URL is never opened on the host. The DeviceReply settles the mod's promise
+  (`ok` resolves; `expired`, `denied` and a closed connection reject). The
+  Action ends when the handler returns, and unretained permissions go with it.
+  Other Action kinds are refused in this stage.
+- **End.** End of input or a CLOSE frame cancels pending requests and exits 0;
+  a broken frame exits non-zero.
+
+`tests/attach.rs` runs the binary against the renderer core in the test process:
+Hello to an adopted publication, a `run` the renderer's Policy refuses
+(`policy_denied`) beside one it allows, a key whose permission is spent within
+the second (opened) and one spent 1.5 s later (`expired`, seen by the mod), and
+a Hello with other table digests refused before the mod loads.
 
 The native headless integration test exercises a real JS timer, `cx.notify`,
 draw and the wire-decoded text from initial state 0 through state 3. It also
@@ -109,10 +157,11 @@ The measurement script runs this receiving check on every emitted publication.
 
 This is a Linux prototype, not the full G1 gate or a deployable resident service.
 The adapter currently rejects unsupported components and nonempty virtual-list
-row captures instead of inventing their state. Output is offline and cannot be
-used as an interactive lease: callback retention/dispatch, input editing,
-row/asset delivery, client-side publication, authority, pause/unload and
-background grants are not implemented.
+row captures instead of inventing their state. Offline output cannot be used
+as an interactive lease. Attached, only key Actions on the focused element are
+dispatched; click and other Actions, input editing, row/asset delivery over the
+wire, leases, authority, pause/unload and background grants are not
+implemented.
 
 Design review F1: a future update recovery which finds a new disk binary must
 skip **build/rename only**, then request shutdown and correlate this operation's

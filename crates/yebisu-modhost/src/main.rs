@@ -1,6 +1,9 @@
+mod attach;
 mod capture;
+mod connection;
 mod gateway;
 mod host;
+mod transport;
 mod wire_output;
 
 use anyhow::{Context as _, Result, bail};
@@ -23,8 +26,14 @@ fn main() -> Result<()> {
         println!("{}", wire_output::inspect(std::path::Path::new(&args[1]))?);
         return Ok(());
     }
+    if args.first().is_some_and(|command| command == "attach") {
+        return attach::run(&args[1..]);
+    }
     if args.len() != 4 {
-        bail!("usage: yebisu-modhost <isolated-home> <output-directory> <seconds> <mod,mod,...>");
+        bail!(
+            "usage: yebisu-modhost <isolated-home> <output-directory> <seconds> <mod,mod,...>\n       yebisu-modhost {}\n       yebisu-modhost inspect <capture.frames>",
+            attach::USAGE
+        );
     }
     let home = PathBuf::from(&args[0]).canonicalize()?;
     let output = PathBuf::from(&args[1]);
@@ -40,14 +49,7 @@ fn main() -> Result<()> {
         "1..16 mods required"
     );
     for name in &names {
-        anyhow::ensure!(
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            "invalid mod name"
-        );
-        anyhow::ensure!(
-            home.join("mods").join(name).join("main.js").is_file(),
-            "missing main.js for {name}"
-        );
+        check_mod(&home, name)?;
     }
     let boot = random_id()?;
     let errors = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -63,7 +65,10 @@ fn main() -> Result<()> {
                         .with_application(name.clone())
                         .with_capabilities(Capabilities::new().storage(true))
                         .with_storage_path(output.join(format!("{name}-storage.json")))
-                        .with_host_module(host::module(&home))?;
+                        .with_host_module(host::module(
+                            &home,
+                            Rc::new(RefCell::new(connection::Connection::offline())),
+                        ))?;
                     gpui_shell::policy::set_default(policy);
                     let runtime = shared_runtime.clone();
                     let app = runtime.load_application(&home, &format!("mods/{name}/main.js"))?;
@@ -213,6 +218,19 @@ fn main() -> Result<()> {
 fn report(errors: &RefCell<Vec<String>>, failure: String) {
     eprintln!("mod failure: {failure}");
     errors.borrow_mut().push(failure);
+}
+
+/// A mod name is one path component, and the mod's entry file exists.
+fn check_mod(home: &std::path::Path, name: &str) -> Result<()> {
+    anyhow::ensure!(
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        "invalid mod name"
+    );
+    anyhow::ensure!(
+        home.join("mods").join(name).join("main.js").is_file(),
+        "missing main.js for {name}"
+    );
+    Ok(())
 }
 
 fn random_id() -> Result<String> {
