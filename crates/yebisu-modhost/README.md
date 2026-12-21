@@ -93,10 +93,11 @@ The state directory holds the mod's storage and SVG sidecars and is never sent.
   between any two chunks. Each data channel starts with 256 KiB of credit,
   counted per chunk frame payload as it is sent and returned by the renderer's
   CREDIT frames. A publication that has not started is replaced by a newer one.
-- **Gateway.** `run`, `setAgentOrder` and `closeOverlay` become
-  GatewayRequests; herdr-app's calls return at once, and the GatewayReply
-  settles the pending request (reported on stderr as
-  `attach: gateway <id> settled: …`).
+- **Gateway.** `run` without arguments, `setAgentOrder` and `closeOverlay`
+  become GatewayRequests; `openOverlay`, `notify` and `run` with arguments fail
+  as `unsupported` until the root TODO.md mapping is decided. herdr-app's calls
+  return at once, and the GatewayReply settles the pending request (reported on
+  stderr as `attach: gateway <id> settled: …`).
 - **Device permissions.** A key Action must target the node that tracks the
   focused element in one of the last eight publications; the runner dispatches
   the key to the window, and inside the mod's handler `exec("open", [https

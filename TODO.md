@@ -14,8 +14,9 @@
     itself instead of relaying to `serve`.
   - Reason: the first four are wire-contract readings for the design owner;
     the rest need the resident serve (unit 5) or the interactive adapter.
-  - First step: put the four readings to the owner in the design document's
-    appendix A1/A12 terms and record the decision.
+  - First step: put the four readings to the owner against the design
+    document's appendix A1 (Hello, envelope), A4 (Action) and A12 (URL
+    permissions), and record the decision.
   - Close condition: each reading is decided in the design document, and
     attach relays to `serve` with click dispatch and asset delivery covered by
     `tests/attach.rs`.
