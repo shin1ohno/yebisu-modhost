@@ -369,7 +369,8 @@ fn route(
                     eprintln!("attach: ignored an unsupported {kind:?}");
                 }
                 // An unauthenticated, stale or unknown message changes nothing.
-                Err(error) => eprintln!("attach: dropped a message: {error:#}"),
+                // Its error may quote the renderer's text, so it is quoted too.
+                Err(error) => eprintln!("attach: dropped a message: {:?}", format!("{error:#}")),
             }
         };
         let cancelled = connection.borrow_mut().disconnect();
@@ -432,6 +433,8 @@ fn act(
     // The callback returned: permissions it did not retain are gone (A12).
     connection.borrow_mut().end_action();
     if let Some(reason) = refused {
-        eprintln!("attach: action {} refused: {reason}", action.event_id);
+        // The event id is the renderer's text: quoted, so it cannot write
+        // control characters into this log.
+        eprintln!("attach: action {:?} refused: {reason}", action.event_id);
     }
 }
