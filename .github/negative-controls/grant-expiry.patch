@@ -1,0 +1,18 @@
+diff --git a/crates/yebisu-mod-renderer/src/permissions.rs b/crates/yebisu-mod-renderer/src/permissions.rs
+index e62722c..13ea274 100644
+--- a/crates/yebisu-mod-renderer/src/permissions.rs
++++ b/crates/yebisu-mod-renderer/src/permissions.rs
+@@ -230,13 +230,6 @@ impl DevicePermissions {
+             State::Live => {}
+             State::Consumed | State::Cancelled => return Err(DeviceResult::Denied),
+         }
+-        if now_ms.saturating_sub(grant.issued_ms) > limits::GRANT_MS as u64 {
+-            // Expiry is final, even if a later clock reading looked earlier.
+-            if let Some(grant) = self.grants.get_mut(&body.permission) {
+-                grant.state = State::Cancelled;
+-            }
+-            return Err(DeviceResult::Expired);
+-        }
+         if grant.policy_rev != self.policy_rev {
+             return Err(DeviceResult::Denied);
+         }
