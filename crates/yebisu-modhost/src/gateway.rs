@@ -1,50 +1,18 @@
 //! The mod's A13 gateway calls (`run`, `setAgentOrder`, `openOverlay`,
-//! `closeOverlay`, `notify`) routed through the runner core. This offline
-//! runner has no operating connection, so every call fails with the explicit
-//! `no_operating_connection`, as A13 requires, instead of an ad-hoc error.
+//! `closeOverlay`, `notify`) routed through the runner core. Attached, a call
+//! becomes a GatewayRequest to the renderer; offline there is no operating
+//! connection, so every call fails with the explicit `no_operating_connection`,
+//! as A13 requires, instead of an ad-hoc error.
+use crate::connection::Connection;
 use gpui_shell::{HostArguments, HostError, HostModule, HostValue};
 use std::{cell::RefCell, rc::Rc};
-use yebisu_mod_runner::{CopyLink, GatewayClient, GatewaySend};
-use yebisu_mod_wire::{Counter, GatewayFailure, GatewayOperation};
+use yebisu_mod_wire::GatewayOperation;
 
-pub struct HostGateway {
-    client: GatewayClient,
-    /// The operating connection's link to this copy; none offline.
-    link: Option<CopyLink>,
-}
-
-impl HostGateway {
-    pub fn offline() -> Self {
-        Self {
-            client: GatewayClient::new(Counter(1)),
-            link: None,
-        }
-    }
-    /// Send `operation`, or settle it at once. A call whose arguments have no
-    /// wire mapping yet (`None`) still reports the missing connection first.
-    fn call(&mut self, operation: Option<GatewayOperation>) -> Result<(), GatewayFailure> {
-        let Some(operation) = operation else {
-            return Err(if self.link.is_none() {
-                GatewayFailure::NoOperatingConnection
-            } else {
-                GatewayFailure::Unsupported
-            });
-        };
-        match self.client.request(self.link.as_mut(), operation) {
-            // The reply settles through GatewayClient::receive on the live
-            // transport; the herdr-app calls themselves do not wait for it.
-            Ok(GatewaySend::Sent { .. }) => Ok(()),
-            Ok(GatewaySend::Failed(failure)) => Err(failure),
-            Err(_) => Err(GatewayFailure::InvalidRequest),
-        }
-    }
-}
-
-/// The A13 failure name, e.g. `no_operating_connection`.
-pub fn failure_name(failure: GatewayFailure) -> String {
-    match serde_json::to_value(failure) {
+/// A wire enum's snake_case name, e.g. `no_operating_connection`.
+pub fn wire_name<T: serde::Serialize + std::fmt::Debug>(value: T) -> String {
+    match serde_json::to_value(&value) {
         Ok(serde_json::Value::String(name)) => name,
-        _ => format!("{failure:?}"),
+        _ => format!("{value:?}"),
     }
 }
 
@@ -84,7 +52,7 @@ fn operation(name: &str, args: &HostArguments) -> Result<Option<GatewayOperation
     })
 }
 
-pub fn install(mut module: HostModule, gateway: Rc<RefCell<HostGateway>>) -> HostModule {
+pub fn install(mut module: HostModule, connection: Rc<RefCell<Connection>>) -> HostModule {
     for name in [
         "run",
         "setAgentOrder",
@@ -92,14 +60,14 @@ pub fn install(mut module: HostModule, gateway: Rc<RefCell<HostGateway>>) -> Hos
         "closeOverlay",
         "notify",
     ] {
-        let gateway = gateway.clone();
+        let connection = connection.clone();
         module = module.function(name, move |args| {
             let operation = operation(name, args)?;
-            gateway
+            connection
                 .borrow_mut()
-                .call(operation)
+                .gateway(operation)
                 .map(|()| HostValue::Null)
-                .map_err(|failure| HostError::new(format!("{name}: {}", failure_name(failure))))
+                .map_err(|failure| HostError::new(format!("{name}: {}", wire_name(failure))))
         });
     }
     module

@@ -1,9 +1,12 @@
 //! The isolated prototype's in-memory Herdr snapshot adapter.
-//! No connection to the user's running Herdr or to an external command.
+//! No connection to the user's running Herdr or to an external command; the
+//! calls that reach the renderer go through `connection`.
 use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc};
 
-use gpui_shell::{HostError, HostModule, HostValue};
+use crate::connection::Connection;
+use gpui_shell::{HostArguments, HostError, HostModule, HostValue};
 use serde_json::{Value, json};
+use yebisu_mod_wire::DeviceResult;
 
 pub fn to_host(value: &Value) -> HostValue {
     match value {
@@ -18,7 +21,7 @@ pub fn to_host(value: &Value) -> HostValue {
     }
 }
 
-pub fn module(home: &Path) -> HostModule {
+pub fn module(home: &Path, connection: Rc<RefCell<Connection>>) -> HostModule {
     let mut module = HostModule::new("herdr");
     // One synthetic space/tab exercises chrome without a repository or live session.
     module = module.function("spaces", |_| {
@@ -116,7 +119,6 @@ pub fn module(home: &Path) -> HostModule {
     });
     // Explicit errors: never claim an external operation ran successfully.
     for name in [
-        "exec",
         "hc",
         "readTextFile",
         "writeTextFile",
@@ -131,16 +133,58 @@ pub fn module(home: &Path) -> HostModule {
             })
         });
     }
+    let opener = connection.clone();
+    module = module.async_function("exec", move |args| {
+        // The permission is retained now, inside the event's callback; the
+        // device's answer arrives later.
+        let pending = open(&opener, args);
+        Ok(async move {
+            let reply = match pending {
+                Ok(reply) => reply,
+                Err(reason) => return Err(HostError::new(format!("exec: {reason}"))),
+            };
+            match reply.recv().await {
+                Ok(DeviceResult::Ok) => Ok(to_host(&json!({"code":0, "stdout":"", "stderr":""}))),
+                Ok(result) => Err(HostError::new(format!(
+                    "exec: open: {}",
+                    crate::gateway::wire_name(result)
+                ))),
+                Err(_) => Err(HostError::new("exec: open: cancelled")),
+            }
+        })
+    });
     // Gateway calls go through the runner core (A13); sound stays local.
     module = module.function("playSound", |_| {
         Err(HostError::new(
             "playSound: no attached client in offline headless prototype",
         ))
     });
-    crate::gateway::install(
-        module,
-        std::rc::Rc::new(std::cell::RefCell::new(
-            crate::gateway::HostGateway::offline(),
-        )),
-    )
+    crate::gateway::install(module, connection)
+}
+
+/// `exec("open", [https URL])` never runs on the host (A13): it spends the
+/// current tap or key event's OpenUrl permission on the device's URL
+/// confirmation (A12). Every other command stays unavailable: host commands
+/// need the full-host grant, which this runner does not implement.
+fn open(
+    connection: &RefCell<Connection>,
+    args: &HostArguments,
+) -> Result<async_channel::Receiver<DeviceResult>, String> {
+    let command = args.string(0).map_err(|error| error.message().to_owned())?;
+    if command != "open" {
+        return Err(format!(
+            "{command}: host commands are unavailable in this runner"
+        ));
+    }
+    let url = match args.get(1) {
+        Some(HostValue::Array(items)) => match items.as_slice() {
+            [HostValue::Str(url)] => url.clone(),
+            _ => return Err("open: expects exactly one URL".into()),
+        },
+        _ => return Err("open: expects exactly one URL".into()),
+    };
+    connection
+        .borrow_mut()
+        .open_url(&url)
+        .map_err(|reason| format!("open: {reason}"))
 }

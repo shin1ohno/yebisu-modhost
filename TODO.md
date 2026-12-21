@@ -1,28 +1,32 @@
 # Follow-up work
 
-- [ ] Give the runner binary a live transport to a renderer.
-  - Description: the protocol cores (`yebisu-mod-runner`, `yebisu-mod-renderer`)
-    implement the handshake, adoption, rows/assets, gateway and device-permission
-    rules and are tested against each other over in-memory control frames, but
-    `yebisu-modhost` still writes offline captures and its `HostGateway` has no
-    `CopyLink`. Carry channel-0 control frames and data chunks over the SSH
-    channel, answer Hello with `answer_hello`, send publications as
-    PublishBegin + raw chunks, route GatewayReply/DeviceReply to their clients,
-    and pass received Actions to `DeviceClient`.
-  - Reason: the offline prototype has no attach command or session transport
-    (crates/yebisu-modhost/README.md "Scope and remaining contracts").
-  - First step: add a stdio framed mode to `yebisu-modhost` that serves one copy
-    to a `yebisu-mod-renderer` test client in a child process.
-  - Close condition: an end-to-end test drives the binary over that transport
-    from Hello to an accepted publication, a gateway rejection and a device
-    permission expiry.
+- [ ] Settle the attach stage's contract gaps and finish its transport.
+  - Description: `yebisu-modhost attach --proto 1` serves one copy over stdio
+    (crates/yebisu-modhost/README.md "Attach over stdio"), but some of what it
+    does is this stage's reading, not a decided contract: the Hello envelope's
+    session before HelloAck (the renderer's host and client, the nonce as boot
+    and epoch), the HelloAck envelope's `owner_fence` as the copy's fence, a key
+    Action's `target` as the root view's node that tracks the focused element,
+    and `exec("open", …)` reaching the device without the full-host grant. Click
+    and other Actions are refused, assets and rows are not sent over the wire,
+    data frames from the renderer are dropped instead of closing the
+    connection, the A9 message rate is not counted, and attach hosts the copy
+    itself instead of relaying to `serve`.
+  - Reason: the first four are wire-contract readings for the design owner;
+    the rest need the resident serve (unit 5) or the interactive adapter.
+  - First step: put the four readings to the owner against the design
+    document's appendix A1 (Hello, envelope), A4 (Action) and A12 (URL
+    permissions), and record the decision.
+  - Close condition: each reading is decided in the design document, and
+    attach relays to `serve` with click dispatch and asset delivery covered by
+    `tests/attach.rs`.
 - [ ] Map herdr-app's host API arguments onto the wire gateway operations.
   - Description: herdr-app's `run(name, args)` takes a JSON object of named
     arguments while `GatewayOperation::Run.args` is a string list;
     `openOverlay(spec)` names a mod or layout and `notify(n)` a notification,
     while the wire carries an `Overlay`; both herdr-app calls return an overlay
     ID synchronously, while the gateway answers asynchronously
-    (herdr-app src/mods.rs:1263-1346). `HostGateway` therefore maps only
+    (herdr-app src/mods.rs:1263-1346). `gateway.rs` therefore maps only
     `setAgentOrder`, `closeOverlay` and `run` without arguments.
   - Reason: changing the wire shapes is a contract decision for the design
     owner, not an adapter detail.
