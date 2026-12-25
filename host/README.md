@@ -27,6 +27,7 @@ git submodule update --init --recursive host/herdr-app
 host/build.py              # host/target/yebisu-window, shims and defaults
 host/build.py test         # tests of remote-window
 host/build.py clippy
+host/smoke.py              # runs it without a display, see "CI and smoke.py"
 ```
 
 It needs what herdr-app needs: Rust (the pinned toolchain comes by itself), Zig
@@ -48,7 +49,10 @@ should not have it.
 
 **The wire crate.** `yebisu-scene-wire` lives in yebisu and is not on its main
 branch yet, so the last section of `.cargo/config.toml` takes it from the
-checkout next to this repository (`../yebisu`). When it is on main:
+checkout next to this repository (`../yebisu`). CI puts there the commit that `rev`
+in `remote-window/Cargo.toml` names, and refuses another one than that in
+`crates/yebisu-serve/Cargo.toml`: the window and `serve` pass the same wire on. So a
+change of the wire needs its commit in both files. When the wire is on main:
 
 1. write that commit into `rev` in `remote-window/Cargo.toml`;
 2. delete the last section of `.cargo/config.toml`;
@@ -59,6 +63,16 @@ From then on the checkout is not needed and every build uses the same wire. A
 change of the wire goes to yebisu first, then its commit comes here in the same
 three steps. Set `CARGO_NET_GIT_FETCH_WITH_CLI=true` if Cargo cannot sign in to
 GitHub by itself.
+
+**CI and `smoke.py`.** The job `window` of `.github/workflows/ci.yml` does all this
+on Linux and macOS, from the submodule and without the stand-in, whenever something
+here, in `crates/yebisu-shim` or in the workflow is new to it, or when the workflow is
+started by hand. Then `smoke.py` runs the program without a display, first alone and
+then under `yebisu-modhost serve` with Herdr's core, looks at it with
+`remote-window/examples/probe.rs`, and checks the shims, that Herdr saves when it is
+ended, and that a terminal outlives the window. With `--service`, on macOS, launchd
+runs it too. It installs into `HOME` and ends the core there, so run it with a home
+that is thrown away.
 
 **Another herdr-app.** Check out the new commit in `host/herdr-app`, run
 `build.py lock`, and `build.py test`. If `patches/gpui-pre.patch` no longer

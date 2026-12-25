@@ -1,5 +1,11 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  # By hand: every job, also those whose inputs did not change.
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -23,3 +29,221 @@ jobs:
       - run: cargo test --workspace --locked
       # A release build of what a host gets, without the window (host/README.md).
       - run: cargo build --release --locked -p yebisu-serve
+
+  # The jobs below are slow or need a macOS runner, of which all repositories of
+  # the owner share a few. So each of them runs only for files that it has not
+  # passed with: `passed` is a cache entry whose name holds their hash. A pull
+  # request from this repository was already tested as a push.
+  inputs:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      programs: ${{ steps.hashes.outputs.programs }}
+      window: ${{ steps.hashes.outputs.window }}
+      runs-programs: ${{ steps.programs.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch' }}
+      window-runners: ${{ steps.runners.outputs.window }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The window and the resident program pass one wire on.
+      - name: One revision of the wire
+        run: |
+          revisions=$(sed -nE 's/^yebisu-scene-(wire|client) = .*rev = "([0-9a-f]{40})".*/\2/p' \
+            crates/yebisu-serve/Cargo.toml host/remote-window/Cargo.toml)
+          echo "$revisions"
+          [ "$(sort -u <<< "$revisions" | wc -l)" = 1 ]
+      - name: Hash what the jobs depend on
+        id: hashes
+        run: |
+          hash() {
+            git ls-tree -r HEAD -- .github/workflows/ci.yml rust-toolchain.toml "$@" |
+              grep -v '\.md$' | sha256sum | cut -c1-40
+          }
+          echo "programs=$(hash Cargo.lock Cargo.toml crates host/build.py vendor)" >> "$GITHUB_OUTPUT"
+          echo "window=$(hash .gitmodules crates/yebisu-shim host)" >> "$GITHUB_OUTPUT"
+      - id: programs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: passed
+          key: passed-programs-macOS-${{ steps.hashes.outputs.programs }}
+          lookup-only: true
+      - id: linux
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: passed
+          key: passed-window-Linux-${{ steps.hashes.outputs.window }}
+          lookup-only: true
+      - id: macos
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: passed
+          key: passed-window-macOS-${{ steps.hashes.outputs.window }}
+          lookup-only: true
+      - id: runners
+        env:
+          LINUX: ${{ steps.linux.outputs.cache-hit }}
+          MACOS: ${{ steps.macos.outputs.cache-hit }}
+        run: |
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && LINUX= MACOS=
+          runners=()
+          [ "$LINUX" = true ] || runners+=('"ubuntu-latest"')
+          [ "$MACOS" = true ] || runners+=('"macos-26"')
+          echo "window=[$(IFS=,; echo "${runners[*]}")]" | tee -a "$GITHUB_OUTPUT"
+
+  # What a host of macOS gets without the window: the resident program, the gallery,
+  # the shims, and a release build of `yebisu-modhost`.
+  macos:
+    needs: inputs
+    if: needs.inputs.outputs.runs-programs == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    concurrency:
+      group: macos-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned Rust
+        run: cargo --version
+      - name: Restore what was built
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &programs-cache |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: programs-v1-macOS-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: programs-v1-macOS-
+      - run: cargo test --locked --no-fail-fast -p yebisu-gallery -p yebisu-serve -p yebisu-shim
+      - name: Release build of what a host gets
+        id: build
+        run: cargo build --release --locked -p yebisu-modhost
+      - name: Save what was built
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *programs-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Remember that this passed
+        run: git rev-parse HEAD > passed
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: passed
+          key: passed-programs-macOS-${{ needs.inputs.outputs.programs }}
+
+  # The window program as host/README.md says to build it: from the submodule as
+  # its authors published it, without the stand-in for codeberg.org. Then its
+  # tests, and a run without a display.
+  window:
+    needs: inputs
+    if: needs.inputs.outputs.window-runners != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.inputs.outputs.window-runners) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    # A run is not cut short, because it saves what it built for the next one.
+    concurrency:
+      group: window-${{ matrix.runner }}-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      CARGO_INCREMENTAL: 0
+      ZIG_VERSION: 0.16.0
+    defaults:
+      run:
+        working-directory: yebisu-modhost
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: yebisu-modhost
+          persist-credentials: false
+      # Until the wire is on yebisu's main, a checkout of yebisu lies next to this
+      # one (host/README.md, "The wire crate"). Both repositories are public. If
+      # yebisu becomes private, the token of this workflow cannot read it: then
+      # `token` has to name a secret with read access that the owner has to add.
+      - name: The wire's revision
+        id: wire
+        run: sed -nE 's/^yebisu-scene-wire = .*rev = "([0-9a-f]{40})".*/revision=\1/p' host/remote-window/Cargo.toml | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: shin1ohno/yebisu
+          ref: ${{ steps.wire.outputs.revision }}
+          path: yebisu
+          persist-credentials: false
+      - name: The submodule
+        run: git submodule update --init --recursive --depth 1 host/herdr-app
+      - name: Pinned Rust
+        run: cargo --version
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev libasound2-dev libfontconfig1-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Keep Zig
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zig.tar.xz
+          key: zig-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      # The sums are those of https://ziglang.org/download/index.json.
+      - name: Zig
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) system=x86_64-linux sum=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00 ;;
+            macOS-ARM64) system=aarch64-macos sum=b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489 ;;
+          esac
+          archive="$GITHUB_WORKSPACE/zig.tar.xz"
+          [ -f "$archive" ] || curl --proto '=https' --retry 5 -fsSLo "$archive" \
+            "https://ziglang.org/download/$ZIG_VERSION/zig-$system-$ZIG_VERSION.tar.xz"
+          echo "$sum  $archive" | shasum -a 256 --check
+          mkdir "$RUNNER_TEMP/zig"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components 1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      # host/target holds the build copies with their times, so cargo and Zig build
+      # only what changed.
+      - name: Restore what was built
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &window-cache |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            yebisu-modhost/host/target
+          key: window-v1-${{ runner.os }}-${{ hashFiles('yebisu-modhost/rust-toolchain.toml', 'yebisu-modhost/host/*.lock', 'yebisu-modhost/host/patches/**') }}
+          restore-keys: window-v1-${{ runner.os }}-
+      - name: Build the window program, the shims and the defaults
+        id: build
+        run: host/build.py
+      - name: Tests of remote-window
+        run: host/build.py test
+      - if: runner.os == 'Linux'
+        run: |
+          (cd host && cargo fmt --check -p yebisu-remote-window)
+          host/build.py clippy
+      - name: Save what was built
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *window-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Run it without a display
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          SHOWS_SERVICE: ${{ runner.os == 'macOS' && '--service' || '' }}
+        run: |
+          cargo build --release --locked -p yebisu-serve
+          env -u DISPLAY -u WAYLAND_DISPLAY host/smoke.py $SHOWS_SERVICE
+      - name: Remember that this passed
+        run: git rev-parse HEAD > "$GITHUB_WORKSPACE/passed"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: passed
+          key: passed-window-${{ runner.os }}-${{ needs.inputs.outputs.window }}
