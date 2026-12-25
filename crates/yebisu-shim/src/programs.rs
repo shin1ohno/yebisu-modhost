@@ -6,15 +6,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Error, Result, ask::Request};
+use crate::{Error, Result, ask::Request, clipboard, osascript, sound};
 
 /// The names this program is installed under.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const NAMES: [&str; 13] = [
+pub const NAMES: [&str; 14] = [
     "afplay",
     "aplay",
     "notify-send",
     "open",
+    "osascript",
     "paplay",
     "pbcopy",
     "pbpaste",
@@ -26,35 +27,55 @@ pub const NAMES: [&str; 13] = [
     "xsel",
 ];
 
-/// What a clipboard program says when asked for the kinds of content.
-const TYPES: &str = "text/plain;charset=utf-8\ntext/plain\nUTF8_STRING\nSTRING\nTEXT\n";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Plan {
     /// Not for the iPad.
     Real,
-    Send(Vec<Request>),
-    Copy(Text),
-    Paste(Output),
+    /// `print` is what the program says when it was done.
+    Send {
+        requests: Vec<Request>,
+        print: String,
+    },
+    /// What is asked for comes on standard input.
+    Read(Input),
+    /// The same from a file.
+    File(PathBuf, Input),
+    Paste {
+        primary: bool,
+        /// Ends with a line end, whatever was copied.
+        ends_line: bool,
+    },
     /// The answer is known here.
     Print(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Text {
-    Given(String),
-    /// From standard input, without a last line end if `trim`.
-    Input {
-        trim: bool,
-    },
+impl Plan {
+    pub fn send(requests: Vec<Request>) -> Self {
+        Self::Send {
+            requests,
+            print: String::new(),
+        }
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Output {
-    Nothing,
-    Text,
-    /// Ends with a line end.
-    Line,
+/// What standard input is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// Text to copy, without its last line end if `trim`.
+    Copy {
+        trim: bool,
+        primary: bool,
+    },
+    Picture {
+        mime: String,
+    },
+    /// For `osascript`, with its arguments.
+    Script(Vec<String>),
+    /// The body of a notification.
+    Message {
+        title: String,
+        tag: String,
+    },
 }
 
 /// `has_input` tells that standard input is not a terminal.
@@ -71,19 +92,20 @@ pub fn plan(name: &str, arguments: &[OsString], has_input: bool) -> Result<Plan>
         "open" => open(&words),
         "xdg-open" => match words.as_slice() {
             [target] if !target.starts_with('-') => {
-                Ok(Plan::Send(vec![open_one(target, false, 2)?]))
+                Ok(Plan::send(vec![open_one(target, false, 2)?]))
             }
             _ => Ok(Plan::Real),
         },
-        "pbcopy" => Ok(Plan::Copy(Text::Input { trim: false })),
-        "pbpaste" => Ok(Plan::Paste(Output::Text)),
-        "wl-copy" => Ok(wl_copy(&words)),
-        "wl-paste" => Ok(wl_paste(&words)),
-        "xclip" => Ok(xclip(&words)),
-        "xsel" => Ok(xsel(&words, has_input)),
+        "pbcopy" => Ok(clipboard::pbcopy(&words)),
+        "pbpaste" => Ok(clipboard::pbpaste(&words)),
+        "wl-copy" => Ok(clipboard::wl_copy(&words)),
+        "wl-paste" => Ok(clipboard::wl_paste(&words)),
+        "xclip" => Ok(clipboard::xclip(&words)),
+        "xsel" => Ok(clipboard::xsel(&words, has_input)),
         "notify-send" => Ok(notify_send(&words)),
-        "terminal-notifier" => Ok(terminal_notifier(&words)),
-        "afplay" | "aplay" | "paplay" => Ok(sound(&words)),
+        "terminal-notifier" => Ok(terminal_notifier(&words, has_input)),
+        "osascript" => Ok(script(&words)),
+        "afplay" | "aplay" | "paplay" => Ok(play(name, &words)),
         _ => Ok(Plan::Real),
     }
 }
@@ -110,7 +132,7 @@ fn open(words: &[&str]) -> Result<Plan> {
             "--reveal" => reveal = true,
             "--background" | "--fresh" | "--hide" | "--new" | "--wait-apps" => {}
             long if long.starts_with("--") => return Ok(Plan::Real),
-            // Letters may stand together; `a` and `b` take the next word.
+            // Letters may stand together; `a`, `b` and `u` take the next word.
             letters if letters.starts_with('-') => {
                 for letter in letters.chars().skip(1) {
                     match letter {
@@ -119,6 +141,7 @@ fn open(words: &[&str]) -> Result<Plan> {
                             app = true;
                             words.next();
                         }
+                        'u' => targets.extend(words.next().copied()),
                         'W' | 'n' | 'g' | 'j' | 'F' | 'e' | 't' => {}
                         _ => return Ok(Plan::Real),
                     }
@@ -134,7 +157,7 @@ fn open(words: &[&str]) -> Result<Plan> {
     let requests = targets
         .into_iter()
         .map(|target| open_one(target, reveal, 1));
-    Ok(Plan::Send(requests.collect::<Result<_>>()?))
+    Ok(Plan::send(requests.collect::<Result<_>>()?))
 }
 
 /// A URL as it is, a file by its absolute path.
@@ -187,127 +210,6 @@ fn percent_decoded(text: &str) -> String {
     String::from_utf8(decoded).unwrap_or_else(|_| text.to_owned())
 }
 
-fn is_text(kind: &str) -> bool {
-    let kind = kind.to_ascii_lowercase();
-    kind.starts_with("text") || ["string", "utf8_string"].contains(&kind.as_str())
-}
-
-fn wl_copy(words: &[&str]) -> Plan {
-    let mut text: Vec<&str> = Vec::new();
-    let mut trim = false;
-    let mut words = words.iter();
-    while let Some(word) = words.next() {
-        match *word {
-            "--" => text.extend(words.by_ref()),
-            "-n" | "--trim-newline" => trim = true,
-            "-o" | "--paste-once" | "-f" | "--foreground" | "-p" | "--primary" => {}
-            "-c" | "--clear" => return Plan::Copy(Text::Given(String::new())),
-            "-t" | "--type" => {
-                if !words.next().is_some_and(|kind| is_text(kind)) {
-                    return Plan::Real;
-                }
-            }
-            "-s" | "--seat" => {
-                words.next();
-            }
-            other => match other.strip_prefix("--type=") {
-                Some(kind) if is_text(kind) => {}
-                _ if other.starts_with('-') && text.is_empty() => return Plan::Real,
-                _ => text.push(other),
-            },
-        }
-    }
-    Plan::Copy(if text.is_empty() {
-        Text::Input { trim }
-    } else {
-        Text::Given(text.join(" "))
-    })
-}
-
-fn wl_paste(words: &[&str]) -> Plan {
-    let mut output = Output::Line;
-    let mut words = words.iter();
-    while let Some(word) = words.next() {
-        match *word {
-            "-n" | "--no-newline" => output = Output::Text,
-            "-l" | "--list-types" => return Plan::Print(TYPES.to_owned()),
-            "-p" | "--primary" => {}
-            "-t" | "--type" => {
-                if !words.next().is_some_and(|kind| is_text(kind)) {
-                    return Plan::Real;
-                }
-            }
-            "-s" | "--seat" => {
-                words.next();
-            }
-            other => match other.strip_prefix("--type=") {
-                Some(kind) if is_text(kind) => {}
-                _ => return Plan::Real,
-            },
-        }
-    }
-    Plan::Paste(output)
-}
-
-/// Options may be shortened as long as they are clear: `-sel c`.
-fn xclip(words: &[&str]) -> Plan {
-    let (mut out, mut trim) = (false, false);
-    let mut words = words.iter();
-    while let Some(word) = words.next() {
-        let short = |option: &str| word.len() > 1 && option.starts_with(word);
-        match *word {
-            "-i" | "-in" => {}
-            "-o" | "-out" => out = true,
-            word if short("-rmlastnl") || word == "-r" => trim = true,
-            _ if short("-selection") || short("-display") || short("-loops") => {
-                words.next();
-            }
-            _ if short("-target") => match words.next() {
-                Some(&"TARGETS") if out || words.clone().any(|word| word.starts_with("-o")) => {
-                    return Plan::Print(TYPES.to_owned());
-                }
-                Some(kind) if is_text(kind) => {}
-                _ => return Plan::Real,
-            },
-            _ if short("-silent") || short("-quiet") || short("-verbose") || short("-noutf8") => {}
-            // Files to copy from, help, and what else there is.
-            _ => return Plan::Real,
-        }
-    }
-    if out {
-        Plan::Paste(Output::Text)
-    } else {
-        Plan::Copy(Text::Input { trim })
-    }
-}
-
-fn xsel(words: &[&str], has_input: bool) -> Plan {
-    let mut mode = None;
-    for word in words {
-        let letters = match *word {
-            "--input" => "i",
-            "--output" => "o",
-            "--clear" | "--delete" => "c",
-            "--clipboard" | "--primary" | "--secondary" | "--nodetach" | "--trim" => "b",
-            word if word.starts_with('-') && !word.starts_with("--") => &word[1..],
-            _ => return Plan::Real,
-        };
-        for letter in letters.chars() {
-            match letter {
-                'i' | 'o' => mode = Some(letter),
-                'c' | 'd' => return Plan::Copy(Text::Given(String::new())),
-                'b' | 'p' | 's' | 'n' => {}
-                _ => return Plan::Real,
-            }
-        }
-    }
-    match mode {
-        Some('i') => Plan::Copy(Text::Input { trim: false }),
-        None if has_input => Plan::Copy(Text::Input { trim: false }),
-        _ => Plan::Paste(Output::Text),
-    }
-}
-
 fn notify_send(words: &[&str]) -> Plan {
     const WITH_VALUE: [&str; 9] = [
         "--action",
@@ -321,19 +223,21 @@ fn notify_send(words: &[&str]) -> Plan {
         "--app-icon",
     ];
     let mut texts: Vec<&str> = Vec::new();
-    let mut tag = "";
+    let mut tag = String::new();
+    let mut prints_id = false;
     let mut words = words.iter();
     while let Some(word) = words.next() {
         match *word {
             "--" => texts.extend(words.by_ref()),
-            "-r" | "--replace-id" => tag = words.next().unwrap_or(&""),
+            "-r" | "--replace-id" => tag = words.next().unwrap_or(&"").to_string(),
             "-A" | "-a" | "-c" | "-t" | "-h" | "-i" | "-u" => {
                 words.next();
             }
-            "-e" | "--transient" | "-w" | "--wait" | "-p" | "--print-id" => {}
+            "-p" | "--print-id" => prints_id = true,
+            "-e" | "--transient" | "-w" | "--wait" => {}
             "--help" | "-?" | "-v" | "--version" => return Plan::Real,
             long if long.starts_with("--") => match long.split_once('=') {
-                Some(("--replace-id", value)) => tag = value,
+                Some(("--replace-id", value)) => value.clone_into(&mut tag),
                 Some(_) => {}
                 None if WITH_VALUE.contains(&long) => {
                     words.next();
@@ -348,20 +252,30 @@ fn notify_send(words: &[&str]) -> Plan {
     let [title, body @ ..] = texts.as_slice() else {
         return Plan::Real;
     };
-    Plan::Send(vec![Request::Notify {
+    if prints_id && tag.is_empty() {
+        // For a later one that replaces it.
+        tag = std::process::id().to_string();
+    }
+    let print = if prints_id {
+        format!("{tag}\n")
+    } else {
+        String::new()
+    };
+    let requests = vec![Request::Notify {
         title: (*title).to_owned(),
         body: body.join(" "),
-        tag: tag.to_owned(),
-    }])
+        tag,
+    }];
+    Plan::Send { requests, print }
 }
 
-fn terminal_notifier(words: &[&str]) -> Plan {
+fn terminal_notifier(words: &[&str], has_input: bool) -> Plan {
     let (mut title, mut subtitle, mut body, mut tag) = ("Terminal", "", None, "");
     let mut words = words.iter();
     while let Some(word) = words.next() {
         let value = match *word {
             "-ignoreDnD" => continue,
-            "-help" | "-version" | "-list" | "-remove" => return Plan::Real,
+            "-help" | "-version" | "-list" => return Plan::Real,
             _ => words.next().copied().unwrap_or_default(),
         };
         match *word {
@@ -369,24 +283,75 @@ fn terminal_notifier(words: &[&str]) -> Plan {
             "-subtitle" => subtitle = value,
             "-message" => body = Some(value),
             "-group" => tag = value,
+            "-remove" if value == "ALL" => return Plan::Real,
+            "-remove" => {
+                let tag = value.to_owned();
+                return Plan::send(vec![Request::NotifyEnd { tag }]);
+            }
             _ => {}
         }
     }
-    // Otherwise it reads the message from standard input.
-    let Some(body) = body else {
-        return Plan::Real;
-    };
-    let lines = [subtitle, body].into_iter().filter(|line| !line.is_empty());
-    Plan::Send(vec![Request::Notify {
-        title: title.to_owned(),
-        body: lines.collect::<Vec<_>>().join("\n"),
-        tag: tag.to_owned(),
-    }])
+    let (title, tag) = (title.to_owned(), tag.to_owned());
+    match body {
+        Some(body) => {
+            let lines = [subtitle, body].into_iter().filter(|line| !line.is_empty());
+            let body = lines.collect::<Vec<_>>().join("\n");
+            Plan::send(vec![Request::Notify { title, body, tag }])
+        }
+        None if has_input => Plan::Read(Input::Message { title, tag }),
+        None => Plan::Real,
+    }
+}
+
+/// `osascript` with its script on the command line, in a file or on standard
+/// input.
+fn script(words: &[&str]) -> Plan {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut words = words.iter().copied().peekable();
+    while let Some(option) = words.next_if(|word| word.starts_with('-') && word.len() > 1) {
+        match option {
+            "--" => break,
+            "-e" => lines.extend(words.next()),
+            "-l" if words.next().is_some_and(|name| name == "AppleScript") => {}
+            // JavaScript, or something to find out.
+            _ => return Plan::Real,
+        }
+    }
+    let file = if lines.is_empty() { words.next() } else { None };
+    let arguments: Vec<String> = words.map(str::to_owned).collect();
+    match file {
+        _ if !lines.is_empty() => {
+            osascript::requests(&lines.join("\n"), &arguments).map_or(Plan::Real, Plan::send)
+        }
+        Some(file) if file != "-" => Plan::File(file.into(), Input::Script(arguments)),
+        _ => Plan::Read(Input::Script(arguments)),
+    }
 }
 
 /// Herdr's own sounds by name, others by path.
-fn sound(words: &[&str]) -> Plan {
-    let file = words.last().filter(|word| !word.starts_with('-'));
+fn play(player: &str, words: &[&str]) -> Plan {
+    let mut file = None;
+    let mut most = f32::INFINITY;
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let takes_value = match player {
+            "afplay" => ["-v", "-t", "-r", "-q", "--volume", "--time", "--rate"].contains(word),
+            "aplay" => ["-D", "-t", "-c", "-f", "-r", "-d", "-s", "-F", "-B"].contains(word),
+            _ => ["-d", "-s", "-n"].contains(word),
+        };
+        if takes_value {
+            let value = words.next().copied().unwrap_or_default();
+            let is_time = matches!(
+                (player, *word),
+                ("afplay", "-t" | "--time") | ("aplay", "-d")
+            );
+            if is_time && let Ok(seconds) = value.parse() {
+                most = seconds;
+            }
+        } else if !word.starts_with('-') {
+            file = Some(*word);
+        }
+    }
     let path = file.and_then(|file| std::path::absolute(file).ok());
     let Some(path) = path.filter(|path| path.is_file()) else {
         return Plan::Real;
@@ -398,7 +363,8 @@ fn sound(words: &[&str]) -> Plan {
         Some((_, name @ ("done" | "blocked"))) => name.to_owned(),
         _ => path.to_string_lossy().into_owned(),
     };
-    Plan::Send(vec![Request::Sound { name }])
+    let seconds = sound::seconds(&path).min(most).max(0.0);
+    Plan::send(vec![Request::Sound { name, seconds }])
 }
 
 #[cfg(test)]

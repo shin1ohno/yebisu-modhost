@@ -35,7 +35,7 @@ PATCH = HOST / "patches" / "gpui-pre.patch"
 MIN_FREE = 6 << 30
 # Programs that crates/yebisu-shim stands in for; its tests compare the names.
 SHIMS = (
-    "afplay", "aplay", "notify-send", "open", "paplay", "pbcopy", "pbpaste",
+    "afplay", "aplay", "notify-send", "open", "osascript", "paplay", "pbcopy", "pbpaste",
     "terminal-notifier", "wl-copy", "wl-paste", "xclip", "xdg-open", "xsel",
 )
 

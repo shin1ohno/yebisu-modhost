@@ -20,7 +20,7 @@ const TIME: Duration = Duration::from_secs(5);
 /// The person is asked before the clipboard leaves the iPad.
 const PASTE_TIME: Duration = Duration::from_secs(70);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     /// A URL or an absolute path.
     Open {
@@ -29,30 +29,57 @@ pub enum Request {
     },
     Copy {
         text: String,
+        primary: bool,
     },
-    Paste,
+    /// The contents of a file, a picture for example.
+    CopyFile {
+        path: String,
+        mime: String,
+    },
+    Paste {
+        primary: bool,
+    },
     Notify {
         title: String,
         body: String,
         tag: String,
     },
+    NotifyEnd {
+        tag: String,
+    },
+    /// Answered when the sound is over.
     Sound {
         name: String,
+        seconds: f32,
     },
 }
 
 impl Request {
     fn json(&self) -> Value {
-        match self {
-            Self::Open { target, reveal } => {
-                json!({"t": "request", "what": "open", "target": target, "reveal": reveal})
+        let (what, mut fields) = match self {
+            Self::Open { target, reveal } => ("open", json!({"target": target, "reveal": reveal})),
+            Self::Copy { text, primary } => ("copy", json!({"text": text, "primary": primary})),
+            Self::CopyFile { path, mime } => ("copy_file", json!({"path": path, "mime": mime})),
+            Self::Paste { primary } => ("paste", json!({"primary": primary})),
+            Self::Notify { title, body, tag } => {
+                ("notify", json!({"title": title, "body": body, "tag": tag}))
             }
-            Self::Copy { text } => json!({"t": "request", "what": "copy", "text": text}),
-            Self::Paste => json!({"t": "request", "what": "paste"}),
-            Self::Notify { title, body, tag } => json!({
-                "t": "request", "what": "notify", "title": title, "body": body, "tag": tag,
-            }),
-            Self::Sound { name } => json!({"t": "request", "what": "sound", "name": name}),
+            Self::NotifyEnd { tag } => ("notify_end", json!({"tag": tag})),
+            Self::Sound { name, seconds } => ("sound", json!({"name": name, "seconds": seconds})),
+        };
+        fields["t"] = json!("request");
+        fields["what"] = json!(what);
+        fields
+    }
+
+    /// How long the answer may take.
+    fn time(&self) -> Duration {
+        match self {
+            Self::Paste { .. } => PASTE_TIME,
+            Self::Sound { seconds, .. } => {
+                TIME + Duration::try_from_secs_f32(*seconds).unwrap_or_default()
+            }
+            _ => TIME,
         }
     }
 }
@@ -67,11 +94,7 @@ pub fn socket() -> Option<PathBuf> {
 pub fn ask(request: &Request) -> Result<Option<String>> {
     let path = socket().ok_or(Error::NotAttached)?;
     let mut stream = UnixStream::connect(path)?;
-    let time = match request {
-        Request::Paste => PASTE_TIME,
-        _ => TIME,
-    };
-    stream.set_read_timeout(Some(time))?;
+    stream.set_read_timeout(Some(request.time()))?;
     stream.set_write_timeout(Some(TIME))?;
     let mut line = request.json().to_string();
     line.push('\n');

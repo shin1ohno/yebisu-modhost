@@ -4,7 +4,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("no iPad shows this window, and there is no {0} on this host")]
+    #[error("no iPad took this, and there is no {0} on this host")]
     NoProgram(String),
     #[error("{} does not exist", path.display())]
     NoFile { path: PathBuf, exit_code: u8 },

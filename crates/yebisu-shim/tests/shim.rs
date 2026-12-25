@@ -30,7 +30,14 @@ impl Host {
         for part in ["shims", "real"] {
             std::fs::create_dir_all(folder.join(part))?;
         }
-        for name in ["pbcopy", "pbpaste", "xdg-open", "wl-paste"] {
+        for name in [
+            "osascript",
+            "pbcopy",
+            "pbpaste",
+            "wl-copy",
+            "wl-paste",
+            "xdg-open",
+        ] {
             symlink(
                 env!("CARGO_BIN_EXE_yebisu-shim"),
                 folder.join("shims").join(name),
@@ -106,8 +113,53 @@ fn a_request_reaches_the_window() -> Outcome {
     assert_eq!(questions.recv()?, expected);
     let output = host.run("pbcopy", &[], "漢字\n")?;
     assert!(output.status.success() && output.stdout.is_empty());
-    let expected = json!({"t": "request", "what": "copy", "text": "漢字\n"});
+    let expected = json!({
+        "t": "request", "what": "copy", "text": "漢字\n", "primary": false,
+    });
     assert_eq!(questions.recv()?, expected);
+    Ok(())
+}
+
+#[test]
+fn pictures_and_scripts_come_on_standard_input() -> Outcome {
+    let host = Host::new("input")?;
+    let questions = host.window(json!({"ok": true}))?;
+    let picture = "\u{89}PNG, or so it says";
+    for size in [1, 2] {
+        let output = host.run("wl-copy", &["-t", "image/png"], &picture.repeat(size))?;
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let asked = questions.recv()?;
+        assert_eq!(
+            (&asked["what"], &asked["mime"]),
+            (&json!("copy_file"), &json!("image/png"))
+        );
+        let path = asked["path"].as_str().ok_or("no path")?;
+        assert_eq!(std::fs::read_to_string(path)?, picture.repeat(size));
+        assert_eq!(std::fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
+    }
+    // One picture and nothing half written.
+    let kept = std::fs::read_dir(&host.folder)?.filter_map(Result::ok);
+    let kept = kept.filter(|entry| entry.file_name().to_string_lossy().contains("picture"));
+    assert_eq!(kept.count(), 1);
+    let output = host.run(
+        "osascript",
+        &[],
+        "display notification \"a\" with title \"b\"",
+    )?;
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let expected = json!({"t": "request", "what": "notify", "title": "b", "body": "a", "tag": ""});
+    assert_eq!(questions.recv()?, expected);
+    Ok(())
+}
+
+/// Two installations on one `PATH` do not call each other for ever.
+#[test]
+fn shims_do_not_run_in_circles() -> Outcome {
+    let host = Host::new("circle")?;
+    let copy = host.folder.join("real").join("pbpaste");
+    std::fs::copy(env!("CARGO_BIN_EXE_yebisu-shim"), copy)?;
+    let output = host.run("pbpaste", &[], "")?;
+    assert_eq!(output.status.code(), Some(127));
     Ok(())
 }
 
