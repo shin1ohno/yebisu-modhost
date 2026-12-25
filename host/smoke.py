@@ -127,7 +127,8 @@ def window_id(serve):
     shown = run("ps", "-A", "-ww", "-o", "pid=,ppid=,comm=").splitlines()
     for line in shown:
         process, parent, name = line.split(None, 2)
-        if int(parent) == serve and "yebisu-window" in name:
+        # `serve` may run it under Herdr's own name.
+        if int(parent) == serve and Path(name.strip()).name in ("herdr-app", "yebisu-window"):
             return int(process)
     raise Failed("the resident program has no window\n" + "\n".join(shown))
 

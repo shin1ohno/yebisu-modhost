@@ -119,7 +119,9 @@ arguments and input; if there is none, the shim says so and exits with 127.
 | `osascript` | a script of `display notification` and `set the clipboard to` with what usually stands around them (`on run argv`, `tell application`, `try`, `delay`, `set x to`); any other script is the host's as a whole |
 | `afplay`, `aplay`, `paplay` | the file. The program runs as long as the sound; stopping it stops the sound |
 
-A program that is called by its full path (`/usr/bin/open`) is not replaced.
+A program that is called by its full path (`/usr/bin/open`) is not replaced. Nor, on
+macOS, is one that a login shell runs (`sh -lc 'open …'`): `/etc/profile` there puts
+the system's folders before the shims.
 
 ## Tools and test campaigns
 

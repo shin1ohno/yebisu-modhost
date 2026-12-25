@@ -55,9 +55,10 @@ told. One that answers nothing for 75 s is ended. It is ended with Herdr's own
 
 With the window end the programs its mods started, also those in process groups of
 their own: on Linux they are found by a mark in their environment, elsewhere as its
-descendants. Herdr's core, its terminals and everything started in a terminal stay,
-because they belong to the person and are shown on the desktop too. So a terminal that
-a mod opened stays as well.
+descendants, which are looked at every 15 s; so after a crash there the newest may stay.
+Herdr's core, its terminals and everything started in a terminal stay, because they
+belong to the person and are shown on the desktop too. So a terminal that a mod opened
+stays as well.
 
 ## The gallery
 
@@ -100,5 +101,9 @@ gallery; it runs their code, so use it in a sandbox. On 2026-12-25, on Linux wit
 herdr-app 0.1.21 and herdr-core 0.1.23, it listed, read, approved, installed, opened,
 tapped, stopped, started and removed `mods:dariuszparys/herdr-pomodoro/` and
 `layouts:jinjiebewater/herdr-t3/`. Afterwards the app home had the same files as before,
-except what Herdr itself writes there. Nothing was run on macOS yet; the code is only
-type-checked for it.
+except what Herdr itself writes there. The gallery with the real window was not run on
+macOS yet.
+
+CI runs the tests on Linux and macOS, and on both the installation above with the real
+window and Herdr's core, on macOS also as a launchd agent
+([host/smoke.py](../../host/smoke.py)).

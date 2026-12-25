@@ -290,7 +290,7 @@ fn a_long_path_is_no_reason_not_to_listen() -> Outcome {
         link: Link::listen(&path)?,
         path,
     };
-    Peer::new(&host)?;
+    let _peer = Peer::new(&host)?;
     host.attached()?;
     Ok(())
 }
@@ -366,7 +366,8 @@ fn the_first_byte_alone_does_not_decide() -> Outcome {
     };
     let bytes = hello(version.clone())?;
     if bytes.first() == Some(&b'{') {
-        Peer::with_version(&host, version, 1)?;
+        // On macOS one that has already left is not heard any more.
+        let _peer = Peer::with_version(&host, version, 1)?;
         assert_eq!(host.attached()?.viewport, VIEWPORT);
     }
     Ok(())
