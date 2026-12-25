@@ -1,0 +1,36 @@
+[package]
+name = "yebisu-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The resident program of a host: keeps Herdr's windows for the iPad and answers for the gallery"
+
+# The commands of `yebisu-modhost` without its older runner, which links GPUI.
+[[bin]]
+name = "yebisu-serve"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_qualifications = "deny"
+
+[lints.clippy]
+expect_used = "deny"
+unwrap_used = "deny"
+
+[dependencies]
+# keep-sorted start
+base64 = "0.23"
+rustix = { version = "1", features = ["fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+signal-hook = "0.3"
+thiserror = "2"
+yebisu-gallery = { path = "../yebisu-gallery" }
+yebisu-scene-wire = { git = "https://github.com/shin1ohno/yebisu", rev = "b7d91d238d83c16362406f284ca69098b0a7d0fb" }
+# keep-sorted end
+
+[dev-dependencies]
+tempfile = "3"

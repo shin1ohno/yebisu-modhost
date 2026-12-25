@@ -1,0 +1,113 @@
+//! The gallery's part of the link. A request is answered by a thread of its own,
+//! one at a time; `list` has another one, so that it never waits for a download.
+
+mod entry;
+mod pages;
+mod pictures;
+pub mod refresh;
+mod words;
+mod work;
+
+use std::{
+    sync::{
+        Arc,
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
+    thread,
+};
+
+use yebisu_scene_wire::{GalleryAnswer, GalleryAsk, GalleryItem, GalleryKind};
+
+pub use entry::{Look, Reader};
+pub use work::Gallery;
+
+use crate::{Result, client::Client};
+
+const QUEUE: usize = 64;
+
+struct Job {
+    client: Arc<Client>,
+    id: u32,
+    ask: GalleryAsk,
+}
+
+pub struct Desk {
+    lists: SyncSender<Job>,
+    work: SyncSender<Job>,
+}
+
+impl Desk {
+    pub fn open(gallery: Arc<Gallery>) -> Result<Self> {
+        let start = |name: &str| -> Result<SyncSender<Job>> {
+            let (send, jobs) = sync_channel(QUEUE);
+            let gallery = gallery.clone();
+            thread::Builder::new()
+                .name(name.to_owned())
+                .spawn(move || work_off(&gallery, &jobs))?;
+            Ok(send)
+        };
+        Ok(Self {
+            lists: start("yebisu-list")?,
+            work: start("yebisu-gallery")?,
+        })
+    }
+
+    /// Queues a request. Its answers go to the client, if it is still there.
+    pub fn ask(&self, client: &Arc<Client>, id: u32, ask: GalleryAsk) {
+        let queue = match ask {
+            GalleryAsk::List { .. } => &self.lists,
+            GalleryAsk::Unknown => return,
+            _ => &self.work,
+        };
+        let job = Job {
+            client: client.clone(),
+            id,
+            ask,
+        };
+        if queue.try_send(job).is_err() {
+            client.answer(
+                id,
+                failed("The host is busy with the gallery. Try again later."),
+            );
+        }
+    }
+}
+
+fn work_off(gallery: &Gallery, jobs: &Receiver<Job>) {
+    while let Ok(Job { client, id, ask }) = jobs.recv() {
+        let say = |text: &str| {
+            let text = text.to_owned();
+            client.answer(id, GalleryAnswer::Progress { text });
+        };
+        let answer = gallery.answer(ask, &say);
+        let answer = answer.unwrap_or_else(|error| failed(&error.to_string()));
+        client.answer(id, pages::fitting(id, answer));
+    }
+}
+
+fn failed(text: &str) -> GalleryAnswer {
+    GalleryAnswer::Failed {
+        text: yebisu_gallery::shorten(text, 2000),
+    }
+}
+
+fn kind_of(kind: yebisu_gallery::place::Kind) -> GalleryKind {
+    match kind {
+        yebisu_gallery::place::Kind::Mod => GalleryKind::Mod,
+        yebisu_gallery::place::Kind::Layout => GalleryKind::Layout,
+    }
+}
+
+/// An entry without what this host knows about it.
+fn item_of(entry: &yebisu_gallery::index::Listed) -> GalleryItem {
+    GalleryItem {
+        key: entry.key.clone(),
+        kind: kind_of(entry.kind),
+        name: entry.name.clone(),
+        author: entry.owner().to_owned(),
+        summary: entry.blurb.clone(),
+        place: entry.place(),
+        stars: entry.stars,
+        ..GalleryItem::default()
+    }
+}

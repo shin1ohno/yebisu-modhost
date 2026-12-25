@@ -1,0 +1,93 @@
+//! Makes answers fit into one message. Texts get shorter; no row is dropped
+//! without a word.
+
+use yebisu_gallery::shorten;
+use yebisu_scene_wire::{GalleryAnswer, GalleryFacts, GalleryItem, HostControl};
+
+use super::failed;
+
+/// Characters of each text, less with every try.
+const STEPS: [usize; 6] = [4000, 600, 240, 120, 60, 24];
+
+/// The same answer, or a shorter one that one message can hold.
+pub fn fitting(id: u32, answer: GalleryAnswer) -> GalleryAnswer {
+    for most in STEPS {
+        let answer = shortened(answer.clone(), most);
+        let control = HostControl::Gallery { id, answer };
+        if control.to_bytes(1).is_ok()
+            && let HostControl::Gallery { answer, .. } = control
+        {
+            return answer;
+        }
+    }
+    failed("The answer is too large.")
+}
+
+fn item(item: &mut GalleryItem, most: usize) {
+    item.summary = shorten(&item.summary, most.min(600));
+    item.name = shorten(&item.name, most.clamp(40, 200));
+    item.tried = shorten(&item.tried, most.clamp(40, 200));
+}
+
+fn rows(rows: &mut [String], most: usize) {
+    for row in rows {
+        *row = shorten(row, most);
+    }
+}
+
+fn facts(facts: &mut GalleryFacts, most: usize) {
+    for all in [
+        &mut facts.runs,
+        &mut facts.hosts,
+        &mut facts.others,
+        &mut facts.notes,
+    ] {
+        rows(all, most);
+    }
+    // A command that is cut must not look whole: it ends with an ellipsis.
+    for tool in &mut facts.tools {
+        tool.command = shorten(&tool.command, most);
+    }
+}
+
+fn shortened(mut answer: GalleryAnswer, most: usize) -> GalleryAnswer {
+    match &mut answer {
+        GalleryAnswer::List { items, .. } => items.iter_mut().for_each(|one| item(one, most)),
+        GalleryAnswer::Details {
+            item: one,
+            text,
+            needs,
+            facts: all,
+        } => {
+            item(one, most);
+            *text = shorten(text, most);
+            rows(needs, most);
+            facts(all, most);
+        }
+        GalleryAnswer::Approval {
+            item: one,
+            needs,
+            facts: all,
+            ..
+        } => {
+            item(one, most);
+            rows(needs, most);
+            facts(all, most);
+        }
+        GalleryAnswer::Done {
+            item: one,
+            ways,
+            notes,
+        } => {
+            item(one, most);
+            rows(ways, most);
+            rows(notes, most);
+        }
+        _ => {}
+    }
+    answer
+}
+
+#[cfg(test)]
+#[path = "pages_tests.rs"]
+mod tests;

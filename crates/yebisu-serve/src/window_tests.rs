@@ -1,0 +1,108 @@
+use std::{env, error::Error, fs, os::unix::fs::PermissionsExt, path::Path};
+
+use rustix::process::kill_process;
+
+use super::*;
+
+type Test<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+const LONG: Duration = Duration::from_secs(20);
+
+/// A window whose program is a script. `$YEBISU_REMOTE` has to become a socket
+/// before the window counts as ready, which python3 does.
+fn window(root: &Path, script: &str) -> Test<Window> {
+    let parts = root.join("parts");
+    fs::create_dir_all(&parts)?;
+    let program = parts.join("yebisu-window");
+    fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let places = Places {
+        home: root.to_owned(),
+        state: root.join("state"),
+        app: root.join("app"),
+        parts,
+    };
+    places.prepare()?;
+    let log = Arc::new(Log::new(places.log()));
+    let path = env::var_os("PATH").unwrap_or_default();
+    Ok(Window::new(&places, path, log))
+}
+
+const LISTEN: &str = "exec python3 -c 'import os,socket,time
+s=socket.socket(socket.AF_UNIX); s.bind(os.environ[\"YEBISU_REMOTE\"]); s.listen(9); time.sleep(300)'";
+
+fn is_ready(state: &State) -> bool {
+    matches!(state, State::Ready(_))
+}
+
+#[test]
+fn a_window_that_ends_starts_again_and_ends_when_told() -> Test {
+    let root = tempfile::tempdir()?;
+    let runs = root.path().join("runs");
+    // Each run writes down its own number.
+    let script = format!("echo $$ >> {}\n{LISTEN}", runs.display());
+    let window = window(root.path(), &script)?;
+    let thread = window.start()?;
+    assert_eq!(window.wait(LONG, is_ready), State::Ready(1));
+    assert!(window.connect().is_some());
+
+    // Killed from outside: the script's own process, and only while it is ours.
+    let id: i32 = fs::read_to_string(&runs)?.trim().parse()?;
+    let is_ours = |id| {
+        processes::started_by(None, &window.mark(1))
+            .iter()
+            .any(|one| one.id == id)
+    };
+    assert!(is_ours(id));
+    kill_process(Pid::from_raw(id).ok_or("no process")?, Signal::KILL)?;
+    let again = |state: &State| *state == State::Ready(2);
+    assert_eq!(window.wait(LONG, again), State::Ready(2));
+
+    // Held for the gallery: nothing runs meanwhile.
+    let running = window.hold(|| processes::started_by(None, &window.mark(2)));
+    assert_eq!(running, Vec::new());
+    let again = |state: &State| *state == State::Ready(3);
+    assert_eq!(window.wait(LONG, again), State::Ready(3));
+
+    window.end();
+    thread.join().map_err(|_| "the thread failed")?;
+    assert_eq!(window.state(), State::Over);
+    assert_eq!(processes::started_by(None, &window.mark(3)), Vec::new());
+    assert_eq!(fs::read_to_string(&runs)?.lines().count(), 3);
+    Ok(())
+}
+
+#[test]
+fn one_that_ends_at_once_is_given_up_until_someone_asks() -> Test {
+    let root = tempfile::tempdir()?;
+    let script = format!("echo run >> {}/runs; exit 3", root.path().display());
+    let window = window(root.path(), &script)?;
+    let thread = window.start()?;
+    let given_up = |state: &State| matches!(state, State::GivenUp(_));
+    let State::GivenUp(why) = window.wait(LONG, given_up) else {
+        return Err("it was not given up".into());
+    };
+    assert!(why.contains("exit status: 3"), "{why}");
+    let runs = || fs::read_to_string(root.path().join("runs")).map(|text| text.lines().count());
+    assert_eq!(runs()?, MOST_ENDS);
+    window.ask();
+    window.wait(LONG, |state| !given_up(state));
+    window.wait(LONG, given_up);
+    assert_eq!(runs()?, 2 * MOST_ENDS);
+    window.end();
+    thread.join().map_err(|_| "the thread failed")?;
+    Ok(())
+}
+
+#[test]
+fn waits_grow_and_old_ends_are_forgotten() {
+    let mut ends = Ends::default();
+    let start = Instant::now();
+    let waits: Vec<_> = (0..MOST_ENDS).map(|_| ends.add(start)).collect();
+    let millis: Vec<_> = waits
+        .iter()
+        .map(|wait| wait.map(|wait| wait.as_millis()))
+        .collect();
+    assert_eq!(millis, [Some(100), Some(300), Some(900), Some(2700), None]);
+    assert!(ends.add(start + ENDS_TIME * 2).is_some());
+}
