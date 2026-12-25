@@ -55,6 +55,9 @@ x11 = ["gpui_linux/x11"]
 name = "gpui_platform"
 path = "src/gpui_platform.rs"
 doctest = false
+# YEBISU: Zed's tests for macOS need more of GPUI than the app has, and are all
+# ignored there too.
+test = false
 
 [dependencies.anyhow]
 version = "1.0.86"

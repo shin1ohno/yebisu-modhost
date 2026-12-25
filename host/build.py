@@ -34,6 +34,8 @@ GPUI_COPY = TARGET / "source" / "gpui-pre"
 LOCK = HOST / "herdr-app.lock"
 PATCH = HOST / "patches" / "gpui-pre.patch"
 MIN_FREE = 6 << 30
+# As in herdr-app's Cargo.toml: otherwise macOS needs Xcode's Metal compiler.
+FEATURES = ("--features", "gpui-pre-platform/runtime_shaders")
 # Programs that crates/yebisu-shim stands in for; its tests compare the names.
 SHIMS = (
     "afplay", "aplay", "notify-send", "open", "osascript", "paplay", "pbcopy", "pbpaste",
@@ -220,9 +222,9 @@ def main(arguments):
     elif command == "defaults" and not rest:
         copy_defaults()
     elif command == "test":
-        cargo("test", "--locked", "--release", *rest, cwd=HOST)
+        cargo("test", "--locked", "--release", *FEATURES, *rest, cwd=HOST)
     elif command == "clippy":
-        cargo("clippy", "--locked", "--release", "--all-targets", "--no-deps", *rest,
+        cargo("clippy", "--locked", "--release", "--all-targets", "--no-deps", *FEATURES, *rest,
               "--", "-D", "warnings", cwd=HOST)
     elif command == "lock" and not rest:
         lock()
