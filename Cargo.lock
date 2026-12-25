@@ -9781,9 +9781,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "yebisu-scene-client"
+version = "0.1.1"
+source = "git+https://github.com/shin1ohno/yebisu?rev=403e69e87bb8da4b3b97b2ca20504eadf2533095#403e69e87bb8da4b3b97b2ca20504eadf2533095"
+dependencies = [
+ "thiserror 2.0.21",
+ "yebisu-scene-wire",
+]
+
+[[package]]
 name = "yebisu-scene-wire"
 version = "0.1.1"
-source = "git+https://github.com/shin1ohno/yebisu?rev=b7d91d238d83c16362406f284ca69098b0a7d0fb#b7d91d238d83c16362406f284ca69098b0a7d0fb"
+source = "git+https://github.com/shin1ohno/yebisu?rev=403e69e87bb8da4b3b97b2ca20504eadf2533095#403e69e87bb8da4b3b97b2ca20504eadf2533095"
 dependencies = [
  "base64 0.23.1",
  "miniz_oxide 0.9.1",
@@ -9805,6 +9814,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "yebisu-gallery",
+ "yebisu-scene-client",
  "yebisu-scene-wire",
 ]
 

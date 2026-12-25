@@ -106,10 +106,11 @@ impl Gallery {
             self.home.remove(key)?;
         }
         for (key, installed) in &decided.installed {
-            if may_run(key) && !records.contains_key(key) {
-                if let Err(error) = self.put_back(key, installed, &|_| {}) {
-                    self.log.say(format!("cannot install {key} again: {error}"));
-                }
+            if may_run(key)
+                && !records.contains_key(key)
+                && let Err(error) = self.put_back(key, installed, &|_| {})
+            {
+                self.log.say(format!("cannot install {key} again: {error}"));
             }
         }
         Ok(())
