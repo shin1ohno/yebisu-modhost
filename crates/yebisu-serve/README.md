@@ -64,9 +64,9 @@ a mod opened stays as well.
 The rules are those of docs/remote-scene.md, "The gallery". `yebisu-gallery` reads,
 plans and installs; this crate decides when.
 
-- **Nothing runs before its approval.** An approval is the hash of everything that would
-  be installed, parts of other repositories and the layouts made here included. It is
-  computed anew before every installation. The app home never holds files of an entry
+- **Nothing runs before its approval.** An approval is the hash of every file that would be
+  installed, parts of other repositories included. It is computed anew before every
+  installation. The app home never holds files of an entry
   that is not approved, is stopped or was removed: `serve` checks that before it starts
   the window, so a crash between two writes changes nothing.
 - **Approved code has the full power of the person.** There is no sandbox. The statement

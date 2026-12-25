@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -52,6 +52,22 @@ pub fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// More than any text of the gallery has.
+const MOST_TEXT: u64 = 64 << 20;
+
+/// The bytes of a file nobody trusts: nothing if it is no plain file, such as a
+/// device behind a link that never ends, or too large.
+pub fn read_untrusted(path: &Path) -> Option<Vec<u8>> {
+    let is_fine = |about: &fs::Metadata| about.is_file() && about.len() <= MOST_TEXT;
+    // Asked first, because opening a pipe can wait for ever.
+    fs::metadata(path).ok().filter(is_fine)?;
+    let file = File::open(path).ok()?;
+    file.metadata().ok().filter(is_fine)?;
+    let mut bytes = Vec::new();
+    file.take(MOST_TEXT).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// Removes a file or a folder with everything in it; nothing there is fine.

@@ -288,7 +288,7 @@ pub fn length(text: &str) -> usize {
 
 /// A text file. Broken characters become U+FFFD, line ends become `\n`.
 pub fn read(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::disk::read_untrusted(path)?;
     Some(even_lines(String::from_utf8_lossy(&bytes).into_owned()))
 }
 

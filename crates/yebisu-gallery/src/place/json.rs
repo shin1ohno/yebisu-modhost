@@ -8,7 +8,7 @@ pub type Dict = Map<String, Value>;
 
 /// The value in a file, or nothing if there is none that can be read.
 pub fn load(path: &Path) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::disk::read_untrusted(path)?;
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     serde_json::from_slice(bytes).ok()
 }
