@@ -178,8 +178,8 @@ fn ask(places: &Places, what: &str) -> Result<String> {
     let mut from = BufReader::new(stream);
     from.read_line(&mut line)?;
     if what == "stop" {
-        // Until the program has ended.
-        from.get_ref().set_read_timeout(Some(END_TIME))?;
+        // Until the program has ended. macOS refuses this if it has already.
+        let _ = from.get_ref().set_read_timeout(Some(END_TIME));
         from.read_line(&mut line)?;
     }
     Ok(line)
