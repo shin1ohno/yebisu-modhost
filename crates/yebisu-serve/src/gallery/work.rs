@@ -348,7 +348,7 @@ impl Gallery {
         let Ok(Some(record)) = self.record(key) else {
             return Vec::new();
         };
-        let is_ready = |state: &State| !matches!(state, State::Starting | State::Down);
+        let is_ready = |state: &State| !matches!(state, State::Changing | State::Down);
         if !matches!(self.window.wait(WINDOW_TIME, is_ready), State::Ready(_)) {
             return Vec::new();
         }
@@ -434,7 +434,7 @@ impl Gallery {
             .ok_or_else(|| refused("It has no such way to open."))?;
         self.window.ask();
         let state = self.window.wait(WINDOW_TIME, |state| {
-            !matches!(state, State::Starting | State::Down)
+            !matches!(state, State::Changing | State::Down)
         });
         if let State::GivenUp(why) = state {
             return Err(Error::Refused(why));

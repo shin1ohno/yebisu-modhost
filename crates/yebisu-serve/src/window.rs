@@ -59,12 +59,12 @@ static WINDOWS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum State {
-    /// It runs, but does not listen yet.
+    /// It starts or ends: something of it runs, but it does not listen.
     #[default]
-    Starting,
+    Changing,
     /// It listens. The number tells one start from the next.
     Ready(u64),
-    /// It ended and is started again soon, or the gallery holds it.
+    /// Nothing of it runs. It is started again soon, or the gallery holds it.
     Down,
     /// It ended too often. The text says how.
     GivenUp(String),
@@ -220,7 +220,7 @@ impl Window {
                 if shared.holds > 0 {
                     continue;
                 }
-                shared.state = State::Starting;
+                shared.state = State::Changing;
             }
             self.inner.changed.notify_all();
             count += 1;
@@ -369,6 +369,9 @@ impl Window {
             }
             thread::sleep(LOOK);
         };
+        // At once: ending the others takes a moment, and nobody may take it for
+        // ready meanwhile. It is down only when all of them have ended.
+        self.set(State::Changing);
         // Those seen below it while it ran, and those that have the mark. Its own
         // number may be somebody else's by now.
         below.extend(processes::started_by(None, &mark));
@@ -377,7 +380,7 @@ impl Window {
     }
 
     fn quit(&self, child: &mut Child, id: Option<i32>) {
-        self.set(State::Starting);
+        self.set(State::Changing);
         let has_ended = |child: &mut Child, time: Duration| {
             let start = Instant::now();
             while start.elapsed() < time {

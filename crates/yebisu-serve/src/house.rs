@@ -311,7 +311,7 @@ impl Guide {
                 State::Ready(count) => *count != last,
                 State::GivenUp(why) => said.as_ref() != Some(why),
                 State::Over => true,
-                State::Starting | State::Down => false,
+                State::Changing | State::Down => false,
             });
             if self.client.is_closed() {
                 return;
@@ -337,7 +337,7 @@ impl Guide {
                     self.client.send(&HostControl::Error { text: why.clone() });
                     said = Some(why);
                 }
-                State::GivenUp(_) | State::Starting | State::Down => {}
+                State::GivenUp(_) | State::Changing | State::Down => {}
             }
             if !has_said_hello {
                 has_said_hello = true;
