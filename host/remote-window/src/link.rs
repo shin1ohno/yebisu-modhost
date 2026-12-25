@@ -170,8 +170,9 @@ impl Link {
             path: path.to_owned(),
             source,
         };
-        let mut fresh = path.to_owned().into_os_string();
-        fresh.push(format!(".{}", std::process::id()));
+        // Not longer than most names, because a path of a socket may have only
+        // 103 bytes on macOS and 107 on Linux.
+        let fresh = path.with_file_name(format!(".{}", std::process::id()));
         let _ = std::fs::remove_file(&fresh);
         let listener = UnixListener::bind(&fresh).map_err(failed)?;
         let private = std::fs::Permissions::from_mode(0o600);

@@ -26,14 +26,19 @@ struct Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Some(folder) = self.path.parent() {
+            let _ = std::fs::remove_dir_all(folder);
+        }
     }
 }
 
 impl Host {
+    /// Its socket has a folder of its own, as that of `serve`.
     fn new(name: &str) -> Outcome<Self> {
         let id = std::process::id();
-        let path = std::env::temp_dir().join(format!("yebisu-link-{name}-{id}"));
+        let folder = std::env::temp_dir().join(format!("yebisu-link-{name}-{id}"));
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join("socket");
         let link = Link::listen(&path)?;
         Ok(Self { link, path })
     }
@@ -266,6 +271,27 @@ fn the_newest_client_wins() -> Outcome {
     let event = host.event()?;
     assert_eq!(event.link, new.link);
     assert_eq!(event.what, What::Input(ClientControl::Leave { win: 1 }));
+    Ok(())
+}
+
+/// A socket whose path is as long as the system lets it be.
+#[test]
+fn a_long_path_is_no_reason_not_to_listen() -> Outcome {
+    let most = if cfg!(target_os = "macos") { 103 } else { 107 };
+    let id = std::process::id();
+    let mut folder = std::env::temp_dir().join(format!("yebisu-link-{id}-"));
+    let name = "window.sock";
+    let missing = most - folder.as_os_str().len() - "/".len() - name.len();
+    folder.as_mut_os_string().push("x".repeat(missing));
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(name);
+    assert_eq!(path.as_os_str().len(), most);
+    let host = Host {
+        link: Link::listen(&path)?,
+        path,
+    };
+    Peer::new(&host)?;
+    host.attached()?;
     Ok(())
 }
 
