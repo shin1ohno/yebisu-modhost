@@ -439,6 +439,19 @@ fn programs_of_the_host_reach_the_client() -> Outcome {
     let kept = || host.link.requests.clipboard().and_then(|item| item.text());
     assert_eq!(kept().as_deref(), Some("copied"));
 
+    // More than a message holds comes as a file, which the client fetches.
+    let long = "漢\n".repeat(20_000);
+    let request = json!({"t": "request", "what": "copy", "text": long});
+    assert_eq!(answer(ask(&host, &request)?)?, json!({"ok": true}));
+    let HostControl::ClipboardFile { path, mime } = peer.control()? else {
+        return Err("no file".into());
+    };
+    assert_eq!(
+        (std::fs::read_to_string(&path)?, mime.as_str()),
+        (long, "text/plain")
+    );
+    std::fs::remove_file(path)?;
+
     // A picture reaches both as well.
     let path = host.path.with_extension("png");
     std::fs::write(&path, "x")?;

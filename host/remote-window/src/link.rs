@@ -176,9 +176,10 @@ impl Link {
         std::fs::set_permissions(&fresh, private).map_err(failed)?;
         std::fs::rename(&fresh, path).map_err(failed)?;
 
+        let absolute = std::path::absolute(path).map_err(failed)?;
         let (events, inbox) = async_channel::bounded(EVENTS);
         let outbox = Arc::new(Outbox::default());
-        let requests = Arc::new(Requests::new(outbox.clone()));
+        let requests = Arc::new(Requests::new(outbox.clone(), &absolute));
         let door = Door {
             outbox: outbox.clone(),
             requests: requests.clone(),

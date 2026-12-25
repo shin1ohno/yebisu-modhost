@@ -31,8 +31,8 @@ host/build.py clippy
 
 It needs what herdr-app needs: Rust (the pinned toolchain comes by itself), Zig
 0.16 as `zig` or in `ZIG`, libclang, and on Linux the packages of
-`.github/workflows/ci.yml`. Until the wire crate is on yebisu's main branch, a
-checkout of yebisu has to lie next to this repository.
+`.github/workflows/ci.yml`. A checkout of yebisu has to lie next to this
+repository, see "The wire crate".
 
 `build.py` never writes into the submodule. It refuses to build when the
 submodule is not at the pinned commit or was changed. Then it mirrors the tracked
@@ -45,6 +45,20 @@ from codeberg.org. Where that host cannot be reached, `--stand-in` builds with
 `dev/translate-c`, which offers the same functions on Zig's own translation step.
 It is used in the build copy only and is meant for development: release builds
 should not have it.
+
+**The wire crate.** `yebisu-scene-wire` lives in yebisu and is not on its main
+branch yet, so the last section of `.cargo/config.toml` takes it from the
+checkout next to this repository (`../yebisu`). When it is on main:
+
+1. write that commit into `rev` in `remote-window/Cargo.toml`;
+2. delete the last section of `.cargo/config.toml`;
+3. run `host/build.py lock` and commit both lock files, which then name the
+   commit.
+
+From then on the checkout is not needed and every build uses the same wire. A
+change of the wire goes to yebisu first, then its commit comes here in the same
+three steps. Set `CARGO_NET_GIT_FETCH_WITH_CLI=true` if Cargo cannot sign in to
+GitHub by itself.
 
 **Another herdr-app.** Check out the new commit in `host/herdr-app`, run
 `build.py lock`, and `build.py test`. If `patches/gpui-pre.patch` no longer
@@ -76,10 +90,21 @@ back (`remote-window/src/requests.rs`). When no client is attached, or for
 something the iPad cannot do, the real program runs instead, with the same
 arguments and input; if there is none, the shim says so and exits with 127.
 
+| Program | Goes to the iPad |
+| -- | -- |
+| `open`, `xdg-open` | URLs and files, `open -R` as "show in its folder". `open -a App` without a target is the host's |
+| `pbcopy`, `wl-copy`, `xclip`, `xsel` | text and pictures. X11's primary selection stays on the host, where the app can paste it |
+| `pbpaste`, `wl-paste`, `xclip -o`, `xsel -o` | text, after the person agreed. Pictures are not asked for |
+| `notify-send`, `terminal-notifier` | title, text and a tag to replace or remove it. Buttons, `-open` and `-execute` do nothing |
+| `osascript` | a script of `display notification` and `set the clipboard to` with what usually stands around them (`on run argv`, `tell application`, `try`, `delay`, `set x to`); any other script is the host's as a whole |
+| `afplay`, `aplay`, `paplay` | the file. The program runs as long as the sound; stopping it stops the sound |
+
 A program that is called by its full path (`/usr/bin/open`) is not replaced.
 
 ## Tools and test campaigns
 
 A client whose first byte is `{` speaks JSON lines instead of the wire; see the
 head of `remote-window/src/debug.rs`. What it gets went through the encoder and
-the decoder of the wire first.
+the decoder of the wire first. While such a tool is attached the app also reads
+the clipboard folder of the campaign's own stand-ins
+(`remote-window/src/campaign.rs`).

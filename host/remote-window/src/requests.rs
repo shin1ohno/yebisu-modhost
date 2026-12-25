@@ -17,9 +17,11 @@
 
 use std::{
     collections::HashMap,
-    io::Read,
-    os::unix::net::UnixStream,
-    path::Path,
+    ffi::OsString,
+    fs::OpenOptions,
+    io::{Read, Write},
+    os::unix::{fs::OpenOptionsExt, net::UnixStream},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -30,13 +32,15 @@ use std::{
 
 use gpui::ClipboardItem;
 use serde::{Deserialize, Serialize};
-use yebisu_scene_wire::HostControl;
+use yebisu_scene_wire::{HostControl, limits::MAX_CONTROL_MESSAGE};
 
 use crate::{Result, campaign, outbox::Outbox};
 
 /// The person is asked before the clipboard is read.
 const PASTE_TIME: Duration = Duration::from_secs(60);
 const MAX_SOUND: Duration = Duration::from_secs(3600);
+/// JSON of a copied text; the rest of the message fits beside it.
+const MAX_COPIED: usize = MAX_CONTROL_MESSAGE / 8 * 7;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
@@ -97,6 +101,8 @@ pub(crate) fn read_request(line: &[u8]) -> Option<Result<Request>> {
 /// which GPUI has to be able to read at once.
 pub(crate) struct Requests {
     outbox: Arc<Outbox>,
+    /// Where a copied text goes that no message can carry.
+    long_copy: PathBuf,
     /// With the time it was copied.
     clipboard: Mutex<Option<(ClipboardItem, SystemTime)>>,
     primary: Mutex<Option<ClipboardItem>>,
@@ -116,9 +122,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Requests {
-    pub fn new(outbox: Arc<Outbox>) -> Self {
+    /// Keeps its file beside the socket, where only this user looks.
+    pub fn new(outbox: Arc<Outbox>, socket: &Path) -> Self {
+        let mut long_copy = socket.as_os_str().to_owned();
+        long_copy.push(".copied");
         Self {
             outbox,
+            long_copy: long_copy.into(),
             clipboard: Mutex::default(),
             primary: Mutex::default(),
             questions: Mutex::default(),
@@ -147,9 +157,25 @@ impl Requests {
     /// Something on the host was copied.
     pub fn copy(&self, item: ClipboardItem) {
         if let Some(text) = item.text() {
-            self.outbox.post(HostControl::ClipboardWrite { text });
+            self.send_copy(text);
         }
         self.keep(item);
+    }
+
+    fn send_copy(&self, text: String) {
+        let json = serde_json::to_string(&text).map_or(0, |json| json.len());
+        if json <= MAX_COPIED || !self.outbox.is_attached() {
+            self.outbox.post(HostControl::ClipboardWrite { text });
+            return;
+        }
+        // The client fetches it in parts, like a picture.
+        match replace(&self.long_copy, text.as_bytes()) {
+            Ok(()) => self.outbox.post(HostControl::ClipboardFile {
+                path: self.long_copy.to_string_lossy().into_owned(),
+                mime: "text/plain".to_owned(),
+            }),
+            Err(error) => log::warn!("remote window: a long copy was lost: {error}"),
+        }
     }
 
     pub fn primary(&self) -> Option<ClipboardItem> {
@@ -257,6 +283,17 @@ impl Requests {
         self.outbox.post(control);
         done
     }
+}
+
+/// Writes a file that only this user can read, in one step.
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut fresh = OsString::from(path);
+    fresh.push(".new");
+    let _ = std::fs::remove_file(&fresh);
+    let mut options = OpenOptions::new();
+    let options = options.write(true).create_new(true).mode(0o600);
+    options.open(&fresh)?.write_all(bytes)?;
+    std::fs::rename(&fresh, path)
 }
 
 /// Waits for so long; true when the other side has gone before.

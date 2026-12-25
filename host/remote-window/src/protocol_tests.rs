@@ -49,6 +49,9 @@ fn shot(count: usize, shade: u8) -> Shot {
     }
 }
 
+/// Frames as their id and how many operations they have, and messages.
+type Told = (Vec<(u32, usize)>, Vec<HostControl>);
+
 struct Link {
     teller: Teller,
     decoder: FrameDecoder,
@@ -76,8 +79,7 @@ impl Link {
         Ok(link)
     }
 
-    /// Ids of the frames and the messages that come of this work.
-    fn tell(&mut self, work: Work) -> Outcome<(Vec<(u32, usize)>, Vec<HostControl>)> {
+    fn tell(&mut self, work: Work) -> Outcome<Told> {
         let mut bytes = Vec::new();
         self.teller.tell(work, &mut bytes)?;
         let (mut frames, mut controls) = (Vec::new(), Vec::new());
@@ -93,7 +95,7 @@ impl Link {
         Ok((frames, controls))
     }
 
-    fn show(&mut self, shot: Shot) -> Outcome<(Vec<(u32, usize)>, Vec<HostControl>)> {
+    fn show(&mut self, shot: Shot) -> Outcome<Told> {
         self.tell(Work {
             shot: Some(shot),
             ..Work::default()
