@@ -348,10 +348,12 @@ impl Known {
     /// Takes the place of the client before and reads until the end.
     fn run(self, door: &Door) -> Result<()> {
         let link = door.last_link.fetch_add(1, Ordering::Relaxed) + 1;
-        let silence = matches!(self.speech, Speech::Binary { .. }).then_some(SILENCE);
-        self.stream.set_read_timeout(silence)?;
+        let is_tool = matches!(self.speech, Speech::Lines);
+        self.stream
+            .set_read_timeout((!is_tool).then_some(SILENCE))?;
         door.outbox.open(link);
         door.requests.forget();
+        door.requests.serve_tool(is_tool);
         door.outbox.post(HostControl::Hello {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             herdr: option_env!("YEBISU_HERDR_VERSION")

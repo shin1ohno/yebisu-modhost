@@ -19,18 +19,20 @@ use std::{
     collections::HashMap,
     io::Read,
     os::unix::net::UnixStream,
+    path::Path,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::ClipboardItem;
 use serde::{Deserialize, Serialize};
 use yebisu_scene_wire::HostControl;
 
-use crate::{Result, outbox::Outbox};
+use crate::{Result, campaign, outbox::Outbox};
 
 /// The person is asked before the clipboard is read.
 const PASTE_TIME: Duration = Duration::from_secs(60);
@@ -95,9 +97,12 @@ pub(crate) fn read_request(line: &[u8]) -> Option<Result<Request>> {
 /// which GPUI has to be able to read at once.
 pub(crate) struct Requests {
     outbox: Arc<Outbox>,
-    clipboard: Mutex<Option<ClipboardItem>>,
+    /// With the time it was copied.
+    clipboard: Mutex<Option<(ClipboardItem, SystemTime)>>,
     primary: Mutex<Option<ClipboardItem>>,
     questions: Mutex<Questions>,
+    /// The client is a tool, which may have a clipboard of its own.
+    is_tool: AtomicBool,
 }
 
 #[derive(Default)]
@@ -117,11 +122,26 @@ impl Requests {
             clipboard: Mutex::default(),
             primary: Mutex::default(),
             questions: Mutex::default(),
+            is_tool: AtomicBool::default(),
         }
     }
 
+    /// Whether the client that attaches is a tool.
+    pub fn serve_tool(&self, is_tool: bool) {
+        self.is_tool.store(is_tool, Ordering::Relaxed);
+    }
+
     pub fn clipboard(&self) -> Option<ClipboardItem> {
-        lock(&self.clipboard).clone()
+        let own = lock(&self.clipboard);
+        let own = own.as_ref().map(|(item, at)| (item, *at));
+        let file = self.is_tool.load(Ordering::Relaxed);
+        let file = file.then(campaign::clipboard_file).flatten();
+        let newer = file.and_then(|file| campaign::newer_clipboard(&file, own));
+        newer.or_else(|| own.map(|(item, _)| item.clone()))
+    }
+
+    fn keep(&self, item: ClipboardItem) {
+        *lock(&self.clipboard) = Some((item, SystemTime::now()));
     }
 
     /// Something on the host was copied.
@@ -129,7 +149,7 @@ impl Requests {
         if let Some(text) = item.text() {
             self.outbox.post(HostControl::ClipboardWrite { text });
         }
-        *lock(&self.clipboard) = Some(item);
+        self.keep(item);
     }
 
     pub fn primary(&self) -> Option<ClipboardItem> {
@@ -142,7 +162,7 @@ impl Requests {
 
     /// The client's clipboard, as far as the person let it out.
     pub fn take_over(&self, text: &str) {
-        *lock(&self.clipboard) = Some(ClipboardItem::new_string(text.to_owned()));
+        self.keep(ClipboardItem::new_string(text.to_owned()));
     }
 
     /// The answer to a question.
@@ -207,7 +227,13 @@ impl Requests {
                 }
                 return done;
             }
-            Request::CopyFile { path, mime } => HostControl::ClipboardFile { path, mime },
+            Request::CopyFile { path, mime } => {
+                // For the app too: a terminal pastes pictures.
+                if let Some(item) = campaign::picture(Path::new(&path), &mime) {
+                    self.keep(item);
+                }
+                HostControl::ClipboardFile { path, mime }
+            }
             Request::Paste { primary: true } => {
                 let text = self.primary().and_then(|item| item.text());
                 return Answer { ok: true, text };

@@ -140,7 +140,7 @@ impl Render for Main {
                     .child(
                         div()
                             .id("on hover")
-                            .w(px(100.0))
+                            .w(px(200.0))
                             .invisible()
                             .group_hover("row", |style| style.visible())
                             .child("only on hover")

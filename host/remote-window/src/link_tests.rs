@@ -439,6 +439,18 @@ fn programs_of_the_host_reach_the_client() -> Outcome {
     let kept = || host.link.requests.clipboard().and_then(|item| item.text());
     assert_eq!(kept().as_deref(), Some("copied"));
 
+    // A picture reaches both as well.
+    let path = host.path.with_extension("png");
+    std::fs::write(&path, "x")?;
+    let file = json!({"t": "request", "what": "copy_file", "path": path, "mime": "image/png"});
+    assert_eq!(answer(ask(&host, &file)?)?, json!({"ok": true}));
+    assert!(
+        matches!(peer.control()?, HostControl::ClipboardFile { mime, .. } if mime == "image/png")
+    );
+    std::fs::remove_file(&path)?;
+    let item = host.link.requests.clipboard().ok_or("nothing copied")?;
+    assert!(matches!(item.entries(), [gpui::ClipboardEntry::Image(_)]));
+
     // The person agrees, refuses, or leaves.
     for text in [Some("from the iPad".to_owned()), None] {
         let asked = ask(&host, &paste)?;

@@ -108,6 +108,37 @@ fn keys_text_and_the_wires_own_messages() -> Outcome {
         },
     ]);
     assert_eq!(read_line(line)?, expected);
+    // A key of the tool's key row, which stays down while a finger does.
+    let line = r#"{"t":"keydown","key":"right","mods":{"ctrl":true},"held":true}"#;
+    let mods = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let key = "right".to_owned();
+    let down = ClientControl::KeyDown {
+        win: FRONT,
+        key: key.clone(),
+        text: None,
+        repeat: true,
+        mods,
+    };
+    assert_eq!(control(line)?, down);
+    let win = FRONT;
+    let up = ClientControl::KeyUp {
+        win,
+        key,
+        mods: Mods::default(),
+    };
+    assert_eq!(control(r#"{"t":"keyup","key":"right","mods":{}}"#)?, up);
+    let line = r#"{"t":"modifiers","mods":{"ctrl":true}}"#;
+    assert_eq!(control(line)?, ClientControl::Modifiers { win, mods });
+    let none = ClientControl::Modifiers {
+        win,
+        mods: Mods::default(),
+    };
+    assert_eq!(control(r#"{"t":"modifiers"}"#)?, none);
+    let line = r#"{"t":"down","x":1,"y":2,"mods":{"ctrl":true}}"#;
+    assert!(matches!(control(line)?, ClientControl::Press { mods: held, .. } if held == mods));
     let commit = ClientControl::Commit {
         win: FRONT,
         text: "漢字".to_owned(),

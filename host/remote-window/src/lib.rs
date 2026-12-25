@@ -12,6 +12,7 @@
 //! of their own.
 
 mod atlas;
+mod campaign;
 mod convert;
 mod coverage;
 mod debug;

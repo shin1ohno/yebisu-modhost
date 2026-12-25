@@ -5,9 +5,10 @@
 //! every run of a tool also tests the wire. Outlines are sent as masks.
 //!
 //! In: `size {w, h, s, dark, notes}` in logical points, `down`, `up`, `move`,
-//! `leave`, `scroll {dx, dy}`, `touch {id, p}`, `key {key, char, mods}`,
-//! `text {s}`, `ping`, and every control message of the wire. `win` may be left
-//! out: the front window. Out: frames `{f, win, w, h, s, tiles, drop, ops, notes}`
+//! `leave`, `scroll {dx, dy}`, `touch {id, p}`, `key {key, char, mods}` for both
+//! halves of a key, `keydown {key, held, mods}`, `keyup`, `modifiers {mods}`,
+//! `text {s}`, `ping`, and every control message of the wire. Events of the
+//! pointer have `mods` too. `win` may be left out: the front window. Out: frames `{f, win, w, h, s, tiles, drop, ops, notes}`
 //! as [`Frame::to_json`] makes them, `ime`, and the control messages.
 
 use std::collections::{HashMap, HashSet};
@@ -124,6 +125,8 @@ pub(crate) fn read_line(line: &[u8]) -> Result<Line> {
     let renamed = match kind.as_str() {
         "down" => Some("press"),
         "up" => Some("release"),
+        "keydown" => Some("key_down"),
+        "keyup" => Some("key_up"),
         "text" => Some("commit"),
         "mark" => Some("marked"),
         _ => None,
@@ -131,7 +134,13 @@ pub(crate) fn read_line(line: &[u8]) -> Result<Line> {
     if let Some(renamed) = renamed {
         fields.insert("t".to_owned(), json!(renamed));
     }
-    for (old, new) in [("b", "button"), ("n", "clicks"), ("s", "text")] {
+    for (old, new) in [
+        ("b", "button"),
+        ("n", "clicks"),
+        ("s", "text"),
+        ("char", "text"),
+        ("held", "repeat"),
+    ] {
         if kind != "ping"
             && !fields.contains_key(new)
             && let Some(value) = fields.remove(old)
@@ -146,6 +155,7 @@ pub(crate) fn read_line(line: &[u8]) -> Result<Line> {
         ("dx", json!(0)),
         ("dy", json!(0)),
         ("phase", json!("moved")),
+        ("mods", json!({})),
     ];
     for (name, value) in defaults {
         fields.entry(name).or_insert(value);
