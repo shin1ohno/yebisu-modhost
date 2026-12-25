@@ -6,10 +6,11 @@ use std::{
     os::unix::net::UnixStream,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender, sync_channel},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use yebisu_scene_wire::{ClientControl, ClientMessage, GalleryAnswer, HostControl, Viewport};
@@ -19,6 +20,8 @@ use crate::Result;
 /// Messages on their way to the client. A full queue slows the window down,
 /// which sends no more than two pictures ahead anyway.
 const QUEUE: usize = 256;
+/// A download can take longer; its outcome is in the next list then.
+const ANSWER_TIME: Duration = Duration::from_secs(30);
 
 enum Out {
     Bytes(Vec<u8>),
@@ -48,6 +51,8 @@ pub struct Client {
     stream: UnixStream,
     greeting: Mutex<Greeting>,
     way: Mutex<Way>,
+    /// Questions about the gallery that were not answered yet.
+    questions: AtomicUsize,
     is_closed: AtomicBool,
 }
 
@@ -115,6 +120,7 @@ impl Client {
             stream,
             greeting: Mutex::new(greeting),
             way: Mutex::new(Way::Here),
+            questions: AtomicUsize::new(0),
             is_closed: AtomicBool::new(false),
         });
         let of = client.clone();
@@ -141,6 +147,28 @@ impl Client {
 
     pub fn answer(&self, id: u32, answer: GalleryAnswer) {
         self.send(&HostControl::Gallery { id, answer });
+    }
+
+    /// The gallery works on a question, or has answered it.
+    pub fn count_question(&self, is_open: bool) {
+        if is_open {
+            self.questions.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.questions.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Ends the connection once the gallery has answered: what it does can end
+    /// the window, and then the answer still has to come over this connection.
+    pub fn close_after_answers(&self) {
+        let start = Instant::now();
+        while self.questions.load(Ordering::Relaxed) > 0
+            && !self.is_closed()
+            && start.elapsed() < ANSWER_TIME
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.close();
     }
 
     /// Ends the connection after everything that was said.

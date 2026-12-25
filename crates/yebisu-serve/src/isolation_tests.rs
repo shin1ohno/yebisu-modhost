@@ -42,7 +42,7 @@ fn untried_code_sees_nothing_of_the_person() -> Test {
     };
     assert_eq!(run("test -d \"$HERDR_APP_HOME/mods/clock\"")?, Ok(()));
     assert!(run(&format!("test -e {}", secret.display()))?.is_err());
-    let says = "echo 'a WARN b'; echo 'no such thing' >&2; exit 1";
+    let says = "echo 'WARN  a: b' >&2; echo 'no such thing' >&2; exit 1";
     assert_eq!(run(says)?, Err("no such thing".to_owned()));
     // One interface, the loopback.
     assert_eq!(run("test $(tail -n +3 /proc/net/dev | wc -l) = 1")?, Ok(()));

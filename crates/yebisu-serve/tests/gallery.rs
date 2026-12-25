@@ -281,6 +281,7 @@ fn stopped_code_is_gone_until_it_is_started() -> Test {
     assert!(!folder.exists());
     host.command(&["stop"]).output()?;
     let cozy = publish_cozy(&mut host)?;
+    host.forget_index()?;
     let mut client = host.attach()?;
     client.until_text("layout main")?;
     assert!(!folder.exists());
@@ -347,6 +348,9 @@ fn without_a_network_the_gallery_works_from_what_is_here() -> Test {
     // Its files are here, so stopping and starting needs nobody.
     let all = GalleryAsk::Stop { key: None };
     client.gallery(all)?;
+    client.until("the end", |client| client.is_over)?;
+    let mut client = host.attach()?;
+    client.until_text("layout main")?;
     client.gallery(GalleryAsk::Start { key: None })?;
     assert!(host.app("mods/notes").exists(), "{}", host.log());
     Ok(())

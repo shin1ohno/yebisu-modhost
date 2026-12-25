@@ -329,7 +329,7 @@ impl Guide {
                     thread::sleep(Duration::from_millis(100));
                 }
                 // It is there again: the client dials anew and sees it.
-                State::Ready(count) if count != last => return self.client.close(),
+                State::Ready(count) if count != last => return self.client.close_after_answers(),
                 // It hung up on this client and still runs.
                 State::Ready(_) => return self.client.close(),
                 State::Over => return self.client.close(),

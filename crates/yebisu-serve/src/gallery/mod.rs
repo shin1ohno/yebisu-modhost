@@ -56,7 +56,6 @@ impl Desk {
     pub fn ask(&self, client: &Arc<Client>, id: u32, ask: GalleryAsk) {
         let queue = match ask {
             GalleryAsk::List { .. } => &self.lists,
-            GalleryAsk::Unknown => return,
             _ => &self.work,
         };
         let job = Job {
@@ -64,11 +63,11 @@ impl Desk {
             id,
             ask,
         };
+        client.count_question(true);
         if queue.try_send(job).is_err() {
-            client.answer(
-                id,
-                failed("The host is busy with the gallery. Try again later."),
-            );
+            let busy = "The host is busy with the gallery. Try again later.";
+            client.answer(id, failed(busy));
+            client.count_question(false);
         }
     }
 }
@@ -82,6 +81,7 @@ fn work_off(gallery: &Gallery, jobs: &Receiver<Job>) {
         let answer = gallery.answer(ask, &say);
         let answer = answer.unwrap_or_else(|error| failed(&error.to_string()));
         client.answer(id, pages::fitting(id, answer));
+        client.count_question(false);
     }
 }
 

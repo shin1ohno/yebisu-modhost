@@ -185,9 +185,8 @@ fn reader(from: impl Read + Send + 'static) -> thread::JoinHandle<String> {
 /// The first line that says something, without the log's.
 fn reason(said: &str) -> String {
     let is_log = |line: &str| {
-        [" INFO ", " WARN ", " DEBUG "]
-            .iter()
-            .any(|word| line.contains(word))
+        let first = line.split_whitespace().next().unwrap_or_default();
+        ["DEBUG", "INFO", "TRACE", "WARN"].contains(&first)
     };
     let line = said
         .lines()

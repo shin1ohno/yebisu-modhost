@@ -130,12 +130,22 @@ impl<'a> Program<'a> {
         if ended?.success() {
             return Ok(said);
         }
-        let last = complained
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty());
-        Err(failed(last.unwrap_or("failed").to_owned()))
+        Err(failed(reason(&complained)))
     }
+}
+
+/// What went wrong, out of everything a program complained about: git explains
+/// its reason in more lines after it.
+fn reason(complaint: &str) -> String {
+    let mut lines = complaint.lines().map(str::trim);
+    let is_reason = |line: &&str| {
+        ["fatal:", "error:", "curl:"]
+            .iter()
+            .any(|start| line.starts_with(start))
+    };
+    let first = lines.clone().find(is_reason);
+    let last = || lines.rfind(|line| !line.is_empty());
+    first.or_else(last).unwrap_or("failed").to_owned()
 }
 
 /// Reads everything, so that the program never waits, and keeps the start.
@@ -148,3 +158,7 @@ fn reader(from: impl Read + Send + 'static) -> thread::JoinHandle<String> {
         String::from_utf8_lossy(&start).into_owned()
     })
 }
+
+#[cfg(test)]
+#[path = "program_tests.rs"]
+mod tests;
