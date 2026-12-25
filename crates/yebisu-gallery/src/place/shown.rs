@@ -258,10 +258,8 @@ fn in_sidebar(block: &Block<'_, '_>, side: Option<Spot>) -> Option<Part> {
         .iter()
         .any(|step| text(step.node, "type") == Some("stack"));
     if in_stack && !block.id_piece.is_some_and(|id| named.contains(&id)) {
-        let at = match block.mine {
-            Some(mine @ ("files" | "changes")) => mine,
-            _ => "left",
-        };
+        let is_panel = |mine: &Spot| ["files", "changes"].contains(mine);
+        let at = block.mine.filter(is_panel).unwrap_or("left");
         return block.put(at, wide.unwrap_or(300.0).max(240.0));
     }
     if block.is_mine(&["side-top", "side-foot"]) {

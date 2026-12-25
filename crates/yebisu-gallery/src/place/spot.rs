@@ -272,7 +272,7 @@ impl Search<'_> {
     /// The documents or mod.json say it.
     fn told(
         &self,
-        snippet: &mut Vec<Part>,
+        snippet: &mut [Part],
         says: Option<Spot>,
         same: Option<&str>,
         of: Option<&str>,
@@ -303,7 +303,7 @@ impl Search<'_> {
                 .for_each(|part| part.at = "lists");
         }
         if snippet.iter().any(|part| is_swap(part.at)) {
-            return self.found(96.0, "7 docs", SNIPPET, snippet.clone());
+            return self.found(96.0, "7 docs", SNIPPET, snippet.to_vec());
         }
         let given = if same.is_some() || says.is_some() {
             doc_props(docs, name)
@@ -351,7 +351,7 @@ impl Search<'_> {
                     parts: vec![first.clone().with("watch", 0.0)],
                 });
             }
-            return self.found(87.0, "7 docs", SNIPPET, snippet.clone());
+            return self.found(87.0, "7 docs", SNIPPET, snippet.to_vec());
         }
         if in_panel_stack(&format!("{docs}{script}"), name) {
             let why = "it joins the panels beside Files and Changes";
