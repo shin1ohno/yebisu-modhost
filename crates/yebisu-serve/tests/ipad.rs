@@ -40,7 +40,7 @@ struct Ipad {
     screen: Screen,
     status: Status,
     events: Vec<Event>,
-    /// Every fault that was shown on the way.
+    /// Why each connection ended, as the person was told.
     faults: Vec<Fault>,
     dials: Arc<AtomicUsize>,
     asked: u32,
@@ -93,11 +93,13 @@ impl Ipad {
 
     fn step(&mut self) {
         let news = self.link.take();
-        if self.status != news.status {
-            self.status = news.status;
-            if let Status::Waiting { fault, .. } | Status::Failed(fault) = news.status {
-                self.faults.push(fault);
-            }
+        // One loss is told twice: at once, and again when it is known why.
+        let was_told = matches!(self.status, Status::Waiting { .. } | Status::Failed(_));
+        self.status = news.status;
+        if let Status::Waiting { fault, .. } | Status::Failed(fault) = news.status
+            && !was_told
+        {
+            self.faults.push(fault);
         }
         self.events.extend(self.screen.update(news));
         for shown in self.screen.layers() {
@@ -240,6 +242,7 @@ fn yebisu_dials_again_when_the_window_was_ended_and_keeps_its_picture() -> Test 
     })?;
     ipad.tap("layout main")?;
     ipad.until("its tap", |ipad| ipad.is_live_with("layout main: 1 taps"))?;
+    assert_eq!(ipad.dials(), 3);
     assert_eq!(ipad.faults, [Fault::Closed, Fault::Closed]);
     Ok(())
 }
