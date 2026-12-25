@@ -151,9 +151,12 @@ fn one(id: i32, _mark: &str) -> Option<Process> {
 
 #[cfg(not(target_os = "linux"))]
 fn list(which: &[&str]) -> Vec<Process> {
+    // `comm` is the program with its folders and without arguments; `-ww` keeps
+    // it whole where no terminal says how wide a line may be.
     let out = std::process::Command::new("ps")
+        .arg("-ww")
         .args(which)
-        .args(["-o", "pid=,ppid=,stat=,lstart=,command="])
+        .args(["-o", "pid=,ppid=,stat=,lstart=,comm="])
         .env("LC_ALL", "C")
         .output();
     let out = out.map(|out| out.stdout).unwrap_or_default();
@@ -163,19 +166,26 @@ fn list(which: &[&str]) -> Vec<Process> {
         .collect()
 }
 
-/// `pid ppid stat Thu Dec 25 09:30:00 2026 command and arguments`
+/// `pid ppid stat Thu Dec 25 09:30:00 2026 /folders/of the/program`
 #[cfg(any(test, not(target_os = "linux")))]
 fn read_line(line: &str) -> Option<Process> {
-    let words: Vec<&str> = line.split_whitespace().collect();
-    if words.get(2)?.starts_with('Z') {
+    let mut rest = line.trim();
+    let mut word = || {
+        let (word, after) = rest.split_once(char::is_whitespace)?;
+        rest = after.trim_start();
+        Some(word)
+    };
+    let (id, parent) = (word()?.parse().ok()?, word()?.parse().ok()?);
+    if word()?.starts_with('Z') {
         return None;
     }
-    let program = words.get(8)?;
+    let started = [word()?, word()?, word()?, word()?, word()?].join(" ");
     Some(Process {
-        id: words.first()?.parse().ok()?,
-        parent: words.get(1)?.parse().ok()?,
-        started: words.get(3..8)?.join(" "),
-        is_core: is_core(program),
+        id,
+        parent,
+        started,
+        // What is left may have spaces: macOS keeps the core in `Herdr Core.app`.
+        is_core: is_core(rest),
         is_marked: false,
     })
 }

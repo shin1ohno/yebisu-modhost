@@ -69,12 +69,18 @@ fn nobody_elses_process_is_ever_ended() {
 
 #[test]
 fn a_line_of_ps_is_read() -> Result<(), &'static str> {
-    let line =
-        " 812   1 Ss   Fri Dec 25 09:30:00 2026     /opt/herdr/herdr-core serve --session default";
-    let process = read_line(line).ok_or("not read")?;
+    let line = |program: &str| format!("  812     1 Ss   Fri Dec 25 09:30:00 2026     {program}");
+    let process = read_line(&line("/opt/herdr/herdr-core")).ok_or("not read")?;
     assert_eq!((process.id, process.parent), (812, 1));
     assert_eq!(process.started, "Fri Dec 25 09:30:00 2026");
     assert!(process.is_core);
+    // Where Herdr's installer puts it on macOS.
+    let bundle = "/Users/me/.local/share/herdr-core/Herdr Core.app/Contents/MacOS/herdr-core";
+    assert!(read_line(&line(bundle)).ok_or("not read")?.is_core);
+    for other in ["-zsh", "/Users/me/herdr-core/node", "/opt/hc/a program"] {
+        let process = read_line(&line(other)).ok_or("not read")?;
+        assert!(!process.is_core, "{other}");
+    }
     let zombie = "812 1 Z Fri Dec 25 09:30:00 2026 (sleep)";
     assert_eq!(read_line(zombie), None);
     assert!(is_core("/opt/hc") && !is_core("/opt/hcx"));
@@ -103,6 +109,45 @@ fn programs_in_a_group_of_their_own_are_ended() -> Result<(), Box<dyn Error>> {
     shell.wait()?;
     end(&found);
     assert_eq!(started_by(None, &mark), Vec::new());
+    Ok(())
+}
+
+/// A program with a name and a folder like the core's, and one below it.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_core_is_known_by_its_name_whatever_its_folder() -> Result<(), Box<dyn Error>> {
+    let root = tempfile::tempdir()?;
+    let folder = root.path().join("Herdr Core.app/Contents/MacOS");
+    std::fs::create_dir_all(&folder)?;
+    let program = folder.join("herdr-core");
+    std::os::unix::fs::symlink("/bin/bash", &program)?;
+    let mut window = Command::new("sh")
+        .args(["-c", "\"$0\" -c 'sleep 300; true' & sleep 300; true"])
+        .arg(&program)
+        .process_group(0)
+        .spawn()?;
+    let id = i32::try_from(window.id())?;
+    let core_and_child = || {
+        let all = all("");
+        let core = all.iter().find(|one| one.parent == id && one.is_core)?;
+        let child = all.iter().find(|one| one.parent == core.id)?;
+        Some(vec![core.clone(), child.clone()])
+    };
+    let start = Instant::now();
+    let (mut core, mut found) = (None, Vec::new());
+    while (core.is_none() || found.is_empty()) && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+        core = core_and_child();
+        found = started_by(Some(id), "a mark");
+    }
+    window.kill()?;
+    window.wait()?;
+    let core = core.ok_or("the core was not seen")?;
+    end(&core);
+    end(&found);
+    // The sleeper beside the core, nothing else.
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(!core.contains(&found[0]), "{found:?}");
     Ok(())
 }
 
