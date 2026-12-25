@@ -1,0 +1,85 @@
+# yebisu-window: herdr-app with its windows on an iPad
+
+`yebisu-window` is the official herdr-app, built from its unmodified source with
+two of its dependencies replaced. Its windows are painted as data for a client
+over a Unix socket instead of on the host's screen; the client is yebisu on the
+iPad. Everything else, layouts, mods, terminals, commands, is the same program:
+`yebisu-window do …`, `status` and `ls` work as in herdr-app.
+
+The contract with the client is docs/remote-scene.md in yebisu.
+
+| Here | What it is |
+| -- | -- |
+| `herdr-app/` | git submodule of herdrdev/herdr-app, pinned; its own submodule is ghostty |
+| `platform/` | `gpui-pre-platform` 0.3.14 with one change: `YEBISU_REMOTE` selects the remote windows |
+| `remote-window/` | the remote windows, `yebisu-remote-window`; written here |
+| `patches/gpui-pre.patch` | what a frame also tells: where a finger can act and which text is where |
+| `.cargo/config.toml` | the replacements, as Cargo patches above the submodule |
+| `herdr-app.lock` | herdr-app's `Cargo.lock` with the replaced packages |
+| `Cargo.toml`, `Cargo.lock` | a workspace for the tests and lints of `platform` and `remote-window` |
+| `dev/translate-c/` | a stand-in for machines that cannot reach codeberg.org |
+| `../crates/yebisu-shim` | the program that stands in for `open`, `pbcopy`, `notify-send` … |
+
+## Build
+
+```sh
+git submodule update --init --recursive host/herdr-app
+host/build.py              # host/target/yebisu-window and host/target/shims
+host/build.py test         # tests of remote-window
+host/build.py clippy
+```
+
+It needs what herdr-app needs: Rust (the pinned toolchain comes by itself), Zig
+0.16 as `zig` or in `ZIG`, libclang, and on Linux the packages of
+`.github/workflows/ci.yml`. Until the wire crate is on yebisu's main branch, a
+checkout of yebisu has to lie next to this repository.
+
+`build.py` never writes into the submodule. It refuses to build when the
+submodule is not at the pinned commit or was changed. Then it mirrors the tracked
+files into `target/source/herdr-app`, puts `herdr-app.lock` in the place of
+`Cargo.lock`, writes the patched `gpui-pre` next to it, and runs Cargo there.
+Only files that differ are written, so builds are incremental.
+
+**Without codeberg.org.** ghostty's build fetches the Zig package translate-c
+from codeberg.org. Where that host cannot be reached, `--stand-in` builds with
+`dev/translate-c`, which offers the same functions on Zig's own translation step.
+It is used in the build copy only and is meant for development: release builds
+should not have it.
+
+**Another herdr-app.** Check out the new commit in `host/herdr-app`, run
+`build.py lock`, and `build.py test`. If `patches/gpui-pre.patch` no longer
+applies, port it: it has a mark (`YEBISU`) at each place.
+
+## Run
+
+```sh
+YEBISU_REMOTE=/path/to/socket \
+PATH=/path/to/shims:$PATH \
+HERDR_APP_HOME=$HOME/.config/herdr-app-ipad HERDR_APP_NO_UPDATE=1 \
+host/target/yebisu-window
+```
+
+The socket is made anew with mode 0600. Its path must be shorter than 104 bytes
+on macOS and 108 on Linux. `DISPLAY` and `WAYLAND_DISPLAY` should be unset. If
+the socket cannot be made the program says why and exits with 1.
+
+Without a client every window is hidden and inactive and paints nothing. Mods'
+timers and the terminals go on.
+
+## The shims
+
+Mods run programs that act on the screen, the clipboard or the speakers of the
+host, where nobody sits. `target/shims` first on `PATH` replaces them. A shim
+finds the socket in `YEBISU_REQUESTS` or, if that is not set, in `YEBISU_REMOTE`,
+which every child of the window inherits. It sends one JSON line and gets one
+back (`remote-window/src/requests.rs`). When no client is attached, or for
+something the iPad cannot do, the real program runs instead, with the same
+arguments and input; if there is none, the shim says so and exits with 127.
+
+A program that is called by its full path (`/usr/bin/open`) is not replaced.
+
+## Tools and test campaigns
+
+A client whose first byte is `{` speaks JSON lines instead of the wire; see the
+head of `remote-window/src/debug.rs`. What it gets went through the encoder and
+the decoder of the wire first.

@@ -1,0 +1,16 @@
+# Builds the unmodified herdr-app with two of its dependencies replaced. Cargo
+# reads this file for every build below host/, and a patch here comes before one
+# in herdr-app's own Cargo.toml. See README.md.
+
+[build]
+target-dir = "target/cargo"
+
+[patch.crates-io]
+# Made by build.py: herdr-app's vendored gpui-pre plus patches/gpui-pre.patch.
+gpui-pre = { path = "target/source/gpui-pre" }
+gpui-pre-platform = { path = "platform" }
+
+# Until the wire is on yebisu's main: the checkout next to this repository. After
+# that, delete this section; remote-window/Cargo.toml names the revision.
+[patch."https://github.com/shin1ohno/yebisu"]
+yebisu-scene-wire = { path = "../../yebisu/crates/yebisu-scene-wire" }

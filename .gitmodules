@@ -1,0 +1,4 @@
+[submodule "host/herdr-app"]
+	path = host/herdr-app
+	url = https://github.com/herdrdev/herdr-app
+	shallow = true

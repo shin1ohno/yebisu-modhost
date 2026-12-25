@@ -1,0 +1,37 @@
+[package]
+name = "yebisu-remote-window"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.99"
+publish = false
+description = "A GPUI platform whose windows are shown by a client of the remote scene"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_qualifications = "deny"
+
+[lints.clippy]
+expect_used = "deny"
+unwrap_used = "deny"
+
+[dependencies]
+# keep-sorted start
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+futures = "0.3"
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+log = "0.4"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = "1"
+yebisu-scene-wire = { git = "https://github.com/shin1ohno/yebisu", rev = "5f014a5d35aeba2f4182ac8009d12a3a9bf55353" }
+# keep-sorted end
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The system without a display, below the windows of tests/app.rs. It has fonts
+# only with a display server's feature.
+gpui_linux = { package = "gpui-pre-linux", version = "=0.3.14", default-features = false, features = ["x11"] }
