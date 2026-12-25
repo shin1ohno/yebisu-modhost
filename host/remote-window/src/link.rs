@@ -125,6 +125,8 @@ pub(crate) struct Client {
     pub link: u64,
     pub viewport: Viewport,
     pub dark: bool,
+    /// It speaks lines.
+    pub is_tool: bool,
 }
 
 pub(crate) struct Link {
@@ -366,6 +368,7 @@ impl Known {
             link,
             viewport: self.viewport,
             dark: self.dark,
+            is_tool,
         });
         let mut reader = Reader {
             door: door.clone(),

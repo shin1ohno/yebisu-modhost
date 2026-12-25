@@ -22,12 +22,15 @@ use yebisu_scene_wire::{ClientControl, HostControl, Viewport};
 use crate::{
     input,
     link::{Client, Event, Link, What},
+    outbox::Shot,
     pickers::Pickers,
     window::Inner,
 };
 
 /// The shortest time between two pictures of a window.
 pub(crate) const FRAME: Duration = Duration::from_millis(16);
+/// How long the main thread waits for a tool, see [`Shared::show`].
+const TOOL_TIME: Duration = Duration::from_millis(250);
 /// Events taken in a row before others on the main thread get their turn.
 const EVENTS_IN_A_ROW: usize = 64;
 /// Until a client says how large it is: an iPad Pro of 13 inches.
@@ -114,6 +117,17 @@ impl Shared {
 
     pub fn post(&self, control: HostControl) {
         self.link.outbox.post(control);
+    }
+
+    /// Sends a picture. A tool may ask the app something right after, and takes
+    /// the picture on its screen for the answer's; so with a tool, and only
+    /// then, the main thread waits until the picture has left.
+    pub fn show(&self, shot: Shot) {
+        let outbox = &self.link.outbox;
+        outbox.show(self.link_id(), shot);
+        if self.client.get().is_some_and(|client| client.is_tool) {
+            outbox.flush(self.link_id(), TOOL_TIME);
+        }
     }
 
     pub fn set_cursor(&self, style: String) {

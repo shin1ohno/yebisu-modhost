@@ -5,6 +5,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use yebisu_scene_wire::{HostControl, Notes, Scene, Viewport};
@@ -155,6 +156,16 @@ impl Outbox {
         });
     }
 
+    /// Waits until everything put in has left, for `time` at most.
+    pub fn flush(&self, link: u64, time: Duration) {
+        let on_its_way =
+            |state: &mut State| state.link == link && !(state.ready && state.shots.is_empty());
+        let state = self
+            .changed
+            .wait_timeout_while(self.state(), time, on_its_way);
+        drop(state);
+    }
+
     /// The scenes that wait have the old size or are for lost textures.
     pub fn restart(&self, link: u64, restart: Restart) {
         self.change(Some(link), |state| {
@@ -196,6 +207,7 @@ impl Outbox {
             if ready && !state.ready {
                 state.ready = true;
                 may_paint();
+                self.changed.notify_all();
             }
             state = self
                 .changed

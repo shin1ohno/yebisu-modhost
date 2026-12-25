@@ -1,6 +1,6 @@
 //! Order, the newest scene, and the end of a link.
 
-use std::cell::Cell;
+use std::{cell::Cell, thread, time::Instant};
 
 use super::*;
 
@@ -153,7 +153,7 @@ fn painting_waits_until_a_scene_would_leave() {
     let (told, hears) = std::sync::mpsc::channel();
     let writer = {
         let outbox = outbox.clone();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let calls = Cell::new(0);
             let work = outbox.take(1, true, || {
                 calls.set(calls.get() + 1);
@@ -169,4 +169,27 @@ fn painting_waits_until_a_scene_would_leave() {
     assert_eq!(writer.join().ok(), Some((true, 1)));
     // The writer is busy with it.
     assert!(!outbox.wants_scene(1));
+}
+
+#[test]
+fn flushing_waits_for_the_writer_but_not_for_ever() {
+    let outbox = Outbox::default();
+    outbox.open(1);
+    outbox.show(1, shot(1, 10));
+    let start = Instant::now();
+    outbox.flush(1, Duration::from_millis(30));
+    assert!(start.elapsed() >= Duration::from_millis(30));
+    // Another link's is none of ours.
+    outbox.flush(2, Duration::from_secs(60));
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(take(&outbox, 1, true).is_some_and(|work| work.shot.is_some()));
+            // Written, and ready for the next.
+            assert!(take(&outbox, 1, true).is_none());
+        });
+        outbox.flush(1, Duration::from_secs(60));
+        assert!(outbox.wants_scene(1));
+        outbox.close(1);
+    });
+    assert!(start.elapsed() < Duration::from_secs(30));
 }

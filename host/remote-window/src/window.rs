@@ -237,7 +237,7 @@ impl Inner {
             notes,
             after_fling: self.after_fling.replace(false),
         };
-        self.shared.link.outbox.show(self.shared.link_id(), shot);
+        self.shared.show(shot);
     }
 }
 
