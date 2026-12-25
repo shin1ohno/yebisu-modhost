@@ -34,7 +34,7 @@ fn take(outbox: &Outbox, link: u64, ready: bool) -> Option<Work> {
 fn controls(work: &Work) -> Vec<HostControl> {
     let items = work.items.iter();
     let controls = items.filter_map(|item| match item {
-        Item::Control(control) => Some(control.clone()),
+        Item::Control(control) => Some((**control).clone()),
         _ => None,
     });
     controls.collect()

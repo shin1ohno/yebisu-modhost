@@ -24,7 +24,7 @@ pub(crate) struct Shot {
 
 /// Sent in the order it was put in, always before a scene put in later.
 pub(crate) enum Item {
-    Control(HostControl),
+    Control(Box<HostControl>),
     /// This window fills the client from now on.
     Main(u32),
     Closed(u32),
@@ -126,7 +126,7 @@ impl Outbox {
     /// Dropped when nobody is attached.
     pub fn post(&self, control: HostControl) {
         self.change(None, |state| {
-            state.work.items.push_back(Item::Control(control));
+            state.work.items.push_back(Item::Control(Box::new(control)));
         });
     }
 

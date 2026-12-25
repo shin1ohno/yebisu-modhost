@@ -74,7 +74,7 @@ impl Link {
         };
         let mut work = Work::default();
         work.items.push_back(Item::Main(1));
-        work.items.push_back(Item::Control(window));
+        work.items.push_back(Item::Control(Box::new(window)));
         link.tell(work)?;
         Ok(link)
     }
@@ -189,7 +189,7 @@ fn a_message_that_is_too_long_becomes_an_apology() -> Outcome {
     let mut work = Work::default();
     for text in ["x".repeat(70_000), "short".to_owned()] {
         let copy = HostControl::ClipboardWrite { text };
-        work.items.push_back(Item::Control(copy));
+        work.items.push_back(Item::Control(Box::new(copy)));
     }
     let (_, controls) = link.tell(work)?;
     let [
