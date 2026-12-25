@@ -91,6 +91,14 @@ describes its view once. That says nothing about whether it works well.
 ## Tests
 
 `cargo test -p yebisu-serve` runs the real commands against a stand-in for the window
-(`tests/support/window.rs`) and a gallery made on the spot. `examples/drive.rs` does the
-same with the real window, the real index and entries of the gallery; it runs their
-code, so use it in a sandbox.
+(`tests/support/window.rs`) and a gallery made on the spot: `tests/attach.rs` the link and
+crashes, `tests/gallery.rs` approval, updates, stopping, removing and work without a
+network, `tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
+
+`examples/drive.rs` does it with the real window, the real index and entries of the
+gallery; it runs their code, so use it in a sandbox. On 2026-12-25, on Linux with
+herdr-app 0.1.21 and herdr-core 0.1.23, it listed, read, approved, installed, opened,
+tapped, stopped, started and removed `mods:dariuszparys/herdr-pomodoro/` and
+`layouts:jinjiebewater/herdr-t3/`. Afterwards the app home had the same files as before,
+except what Herdr itself writes there. Nothing was run on macOS yet; the code is only
+type-checked for it.
