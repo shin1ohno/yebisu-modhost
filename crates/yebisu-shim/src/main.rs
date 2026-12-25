@@ -54,7 +54,9 @@ fn run(name: &str, arguments: &[OsString]) -> Result<ExitCode> {
                 Text::Given(text) => (text, None),
                 Text::Input { trim } => {
                     let mut bytes = Vec::new();
-                    std::io::stdin().take(MAX_COPY + 1).read_to_end(&mut bytes)?;
+                    std::io::stdin()
+                        .take(MAX_COPY + 1)
+                        .read_to_end(&mut bytes)?;
                     let text = String::from_utf8(bytes.clone());
                     let (Ok(mut text), true) = (text, bytes.len() as u64 <= MAX_COPY) else {
                         return real::run(name, arguments, Some(bytes));

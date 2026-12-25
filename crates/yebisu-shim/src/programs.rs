@@ -44,7 +44,9 @@ pub enum Plan {
 pub enum Text {
     Given(String),
     /// From standard input, without a last line end if `trim`.
-    Input { trim: bool },
+    Input {
+        trim: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +70,9 @@ pub fn plan(name: &str, arguments: &[OsString], has_input: bool) -> Result<Plan>
     match name {
         "open" => open(&words),
         "xdg-open" => match words.as_slice() {
-            [target] if !target.starts_with('-') => Ok(Plan::Send(vec![open_one(target, false, 2)?])),
+            [target] if !target.starts_with('-') => {
+                Ok(Plan::Send(vec![open_one(target, false, 2)?]))
+            }
             _ => Ok(Plan::Real),
         },
         "pbcopy" => Ok(Plan::Copy(Text::Input { trim: false })),
@@ -99,7 +103,8 @@ fn open(words: &[&str]) -> Result<Plan> {
                 words.next();
             }
             "-u" | "--url" => targets.extend(words.next().copied()),
-            "-h" | "-s" | "-i" | "-o" | "--stdin" | "--stdout" | "--stderr" | "--env" | "--arch" => {
+            "-h" | "-s" | "-i" | "-o" | "--stdin" | "--stdout" | "--stderr" | "--env"
+            | "--arch" => {
                 words.next();
             }
             "--reveal" => reveal = true,
@@ -126,7 +131,9 @@ fn open(words: &[&str]) -> Result<Plan> {
     if targets.is_empty() || (reveal && app) {
         return Ok(Plan::Real);
     }
-    let requests = targets.into_iter().map(|target| open_one(target, reveal, 1));
+    let requests = targets
+        .into_iter()
+        .map(|target| open_one(target, reveal, 1));
     Ok(Plan::Send(requests.collect::<Result<_>>()?))
 }
 
@@ -138,7 +145,9 @@ fn open_one(target: &str, reveal: bool, exit_code: u8) -> Result<Request> {
         .or_else(|| target.strip_prefix("file:///"));
     let path = match file {
         Some(path) => PathBuf::from("/").join(percent_decoded(path)),
-        None if is_url(target) && !Path::new(target).exists() => return Ok(request(target.to_owned())),
+        None if is_url(target) && !Path::new(target).exists() => {
+            return Ok(request(target.to_owned()));
+        }
         None => std::path::absolute(target)?,
     };
     if !path.exists() {
@@ -150,7 +159,9 @@ fn open_one(target: &str, reveal: bool, exit_code: u8) -> Result<Request> {
 fn is_url(text: &str) -> bool {
     text.split_once(':').is_some_and(|(scheme, _)| {
         let mut letters = scheme.chars();
-        letters.next().is_some_and(|first| first.is_ascii_alphabetic())
+        letters
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
             && letters.all(|letter| letter.is_ascii_alphanumeric() || "+-.".contains(letter))
     })
 }

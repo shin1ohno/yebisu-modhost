@@ -84,7 +84,15 @@ fn what_only_the_host_can_do_stays_there() -> Outcome {
         &["wl-copy", "--version"],
         &["wl-paste", "--type", "image/png"],
         &["wl-paste", "--watch", "cat"],
-        &["xclip", "-selection", "clipboard", "-t", "image/png", "-i", "a.png"],
+        &[
+            "xclip",
+            "-selection",
+            "clipboard",
+            "-t",
+            "image/png",
+            "-i",
+            "a.png",
+        ],
         &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"],
         &["xclip", "a.txt"],
         &["xclip", "-version"],
@@ -145,7 +153,10 @@ fn pasting() -> Outcome {
     }
     assert_eq!(plan_of(&["wl-paste"])?, Plan::Paste(Output::Line));
     // Without anything on standard input it writes.
-    assert_eq!(plan_with(&["xsel", "-b"], false)?, Plan::Paste(Output::Text));
+    assert_eq!(
+        plan_with(&["xsel", "-b"], false)?,
+        Plan::Paste(Output::Text)
+    );
     for line in [
         ["wl-paste", "--list-types"].as_slice(),
         &["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"],
@@ -166,17 +177,39 @@ fn notifications() -> Outcome {
         }])
     };
     let line = [
-        "notify-send", "-a", "Herdr", "-i", "herdr-app", "-A", "default=Open", "--", "Build", "-ok",
+        "notify-send",
+        "-a",
+        "Herdr",
+        "-i",
+        "herdr-app",
+        "-A",
+        "default=Open",
+        "--",
+        "Build",
+        "-ok",
     ];
     assert_eq!(plan_of(&line)?, notify("Build", "-ok", ""));
     let line = [
-        "notify-send", "--app-name=Herdr", "--urgency=critical", "-ucritical", "--replace-id=7",
+        "notify-send",
+        "--app-name=Herdr",
+        "--urgency=critical",
+        "-ucritical",
+        "--replace-id=7",
         "Done",
     ];
     assert_eq!(plan_of(&line)?, notify("Done", "", "7"));
     let line = [
-        "terminal-notifier", "-title", "Herdr", "-subtitle", "api", "-message", "Tests pass",
-        "-group", "tests", "-sound", "default",
+        "terminal-notifier",
+        "-title",
+        "Herdr",
+        "-subtitle",
+        "api",
+        "-message",
+        "Tests pass",
+        "-group",
+        "tests",
+        "-sound",
+        "default",
     ];
     assert_eq!(plan_of(&line)?, notify("Herdr", "api\nTests pass", "tests"));
     Ok(())

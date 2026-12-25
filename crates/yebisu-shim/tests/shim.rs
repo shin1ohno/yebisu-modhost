@@ -31,7 +31,10 @@ impl Host {
             std::fs::create_dir_all(folder.join(part))?;
         }
         for name in ["pbcopy", "pbpaste", "xdg-open", "wl-paste"] {
-            symlink(env!("CARGO_BIN_EXE_yebisu-shim"), folder.join("shims").join(name))?;
+            symlink(
+                env!("CARGO_BIN_EXE_yebisu-shim"),
+                folder.join("shims").join(name),
+            )?;
         }
         for name in ["pbcopy", "xdg-open"] {
             let path = folder.join("real").join(name);
