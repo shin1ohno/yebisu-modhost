@@ -77,6 +77,9 @@ The socket is made anew with mode 0600. Its path must be shorter than 104 bytes
 on macOS and 108 on Linux. `DISPLAY` and `WAYLAND_DISPLAY` should be unset. If
 the socket cannot be made the program says why and exits with 1.
 
+Only a bare launch looks at `YEBISU_REMOTE`. `yebisu-window check …`, `do …` and
+the others work beside a running window, also when a mod runs them.
+
 Without a client every window is hidden and inactive and paints nothing. Mods'
 timers and the terminals go on.
 

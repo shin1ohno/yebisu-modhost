@@ -15,8 +15,11 @@ pub fn background_executor() -> gpui::BackgroundExecutor {
 
 pub fn application() -> gpui::Application {
     // YEBISU: with `YEBISU_REMOTE=<socket path>` a client shows the windows, not
-    // a display server. Everything else is the same program.
-    if let Some(socket) = yebisu_remote_window::socket() {
+    // a display server. Everything else is the same program. Only a bare launch
+    // opens windows for people: `check` makes hidden ones, and a mod that runs it
+    // inherits the variable, so it must not take the socket away from them.
+    let is_bare = std::env::args_os().len() <= 1;
+    if let Some(socket) = yebisu_remote_window::socket().filter(|_| is_bare) {
         match yebisu_remote_window::platform(current_platform(true), &socket) {
             Ok(platform) => return gpui::Application::with_platform(platform),
             Err(error) => {
