@@ -2,7 +2,7 @@
 //! and removes entries of the gallery, and says what came of it. This runs code
 //! of the gallery: use it in a sandbox.
 //!
-//! `drive <yebisu-modhost> <key>=<text to tap> ...`
+//! `drive <yebisu-modhost> <key>=<text to tap>[+<text to type>] ...`
 
 #[path = "../tests/support/client.rs"]
 #[allow(dead_code)]
@@ -14,7 +14,7 @@ use std::{
 };
 
 use client::{Client, Test};
-use yebisu_scene_wire::{GalleryAnswer, GalleryAsk, GalleryItem};
+use yebisu_scene_wire::{ClientControl, GalleryAnswer, GalleryAsk, GalleryItem};
 
 struct Drive {
     program: String,
@@ -64,6 +64,7 @@ impl Drive {
     }
 
     fn entry(&mut self, key: &str, tap: &str) -> Test {
+        let (tap, typed) = tap.split_once('+').unwrap_or((tap, ""));
         println!("== {key}");
         let list = GalleryAsk::List {
             kind: None,
@@ -146,6 +147,13 @@ impl Drive {
         let old = texts(&self.client);
         let start = Instant::now();
         self.client.tap(tap)?;
+        if !typed.is_empty() {
+            self.client.watch(Duration::from_millis(500))?;
+            println!("   type {typed:?}");
+            let text = typed.to_owned();
+            self.client.send(ClientControl::Commit { win: 1, text })?;
+            self.client.until_text(typed)?;
+        }
         self.client
             .until("another text", |client| texts(client) != old)?;
         let took = start.elapsed().as_millis();
@@ -154,6 +162,19 @@ impl Drive {
         let gone: Vec<&String> = old.iter().filter(|text| !new.contains(text)).collect();
         let come: Vec<&String> = new.iter().filter(|text| !old.contains(text)).collect();
         println!("   after {took} ms: gone {gone:?}, come {come:?}");
+
+        println!("   stop, start");
+        let stop = GalleryAsk::Stop {
+            key: Some(key.clone()),
+        };
+        let (item, _) = self.done(stop)?;
+        println!("   stopped {}", item.stopped);
+        self.again()?;
+        let start = GalleryAsk::Start {
+            key: Some(key.clone()),
+        };
+        let (item, ways) = self.done(start)?;
+        println!("   stopped {}, ways {ways:?}", item.stopped);
 
         println!("   remove");
         let (item, _) = self.done(GalleryAsk::Remove { key })?;

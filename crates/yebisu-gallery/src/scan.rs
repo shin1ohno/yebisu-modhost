@@ -105,7 +105,11 @@ pub fn scan(script: &str) -> Findings {
         }
     }
     for call in COMMAND.all(script) {
-        found.programs.extend(name_of(call.text(1)));
+        let name = name_of(call.text(1));
+        // `mod.command` is one of Herdr's own.
+        found
+            .programs
+            .extend(name.filter(|name| !name.contains('.')));
     }
     if CORE.is_in(script) {
         found.programs.insert("hc".to_owned());

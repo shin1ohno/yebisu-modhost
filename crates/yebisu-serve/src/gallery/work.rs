@@ -509,8 +509,7 @@ impl Gallery {
         self.take_out(&[key.to_owned()])?;
         let mods = record.iter().flat_map(|record| record.mods.values());
         let kept: Vec<String> = mods
-            .map(|one| self.home.data(&one.to))
-            .filter(|folder| folder.exists())
+            .filter_map(|one| self.home.data(&one.to))
             .map(|folder| format!("What it saved stays in {}.", folder.display()))
             .collect();
         self.done(key, kept)

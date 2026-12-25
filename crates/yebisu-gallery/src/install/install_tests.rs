@@ -69,12 +69,14 @@ fn removing_undoes_everything() -> Test {
     assert!(fs::read_to_string(home.path().join("keys.json"))?.contains("cmd-9"));
 
     // What the mod kept is the person's.
+    assert_eq!(home.data("notes"), None);
     put(home.path(), "data/notes/notes.json", "{}")?;
+    assert_eq!(home.data("notes"), Some(home.path().join("data/notes")));
     assert_eq!(home.remove("me__notes")?, Some(record));
     let mut after = seen(&home)?;
     after.retain(|(name, _)| !name.starts_with("data/"));
     assert_eq!(after, before);
-    assert!(home.records()?.is_empty());
+    assert!(home.records()?.is_empty() && !home.path().join(".gallery.json").exists());
     assert_eq!(home.remove("me__notes")?, None);
     Ok(())
 }

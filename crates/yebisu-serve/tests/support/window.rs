@@ -66,7 +66,9 @@ pub fn run() -> Test {
     });
     for stream in UnixListener::bind(env("YEBISU_REMOTE")?)?.incoming() {
         let (fake, stream) = (fake.clone(), stream?);
-        thread::spawn(move || fake.client(stream));
+        thread::spawn(move || {
+            let _ = fake.client(stream);
+        });
     }
     Ok(())
 }

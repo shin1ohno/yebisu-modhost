@@ -47,9 +47,8 @@ fn commands_and_status_are_lines() -> Test {
     assert!(matches!(refused, Err(Error::Herdr(why)) if why == "no such command"));
     assert!(matches!(herdr.quit(), Err(Error::NoWindow)));
     let asked = peer.join().map_err(|_| "the peer failed")?;
-    assert_eq!(
-        asked[0],
-        r#"{"args":{"name":"main"},"do":"layout.switch"}"#.replace(' ', "")
-    );
+    let first: Value = serde_json::from_str(asked.first().ok_or("nothing was asked")?)?;
+    let expected = json!({"do": "layout.switch", "args": {"name": "main"}});
+    assert_eq!(first, expected);
     Ok(())
 }

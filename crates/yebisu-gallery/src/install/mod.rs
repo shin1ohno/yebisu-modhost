@@ -113,6 +113,9 @@ impl Home {
     }
 
     fn keep(&self, records: &Records) -> Result<()> {
+        if records.is_empty() {
+            return disk::remove(&self.records_file());
+        }
         disk::write_json(&self.records_file(), records)
     }
 
@@ -249,9 +252,11 @@ impl Home {
         Ok(())
     }
 
-    /// The folder with what a mod saved. An installation never touches it.
-    pub fn data(&self, name: &str) -> PathBuf {
-        self.0.join("data").join(name)
+    /// The folder with what a mod saved, if it saved anything. An installation
+    /// never touches it.
+    pub fn data(&self, name: &str) -> Option<PathBuf> {
+        let folder = self.0.join("data").join(name);
+        (!files_in(&folder).is_empty()).then_some(folder)
     }
 
     /// The folders of an asset, as far as nothing else is in them.

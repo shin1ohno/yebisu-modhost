@@ -14,7 +14,7 @@ fn words(all: &std::collections::BTreeSet<String>) -> Vec<&str> {
 fn programs_are_found_where_the_code_starts_them() {
     let found = scan(
         r#"const { stdout } = await exec("git", ["status"]);
-        exec('/usr/bin/open', [url]); exec(`ps aux`); run({ command: ["tmux", "ls"] });
+        exec('/usr/bin/open', [url]); exec(`ps aux`); run({ command: ["tmux", "ls"] }); ({ run: ["notes.open"] });
         const all = await hc("ls"); regex.exec("no program");"#,
     );
     assert_eq!(words(&found.programs), ["git", "hc", "open", "ps", "tmux"]);

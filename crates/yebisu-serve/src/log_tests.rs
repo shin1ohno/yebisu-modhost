@@ -13,6 +13,7 @@ fn a_full_log_becomes_the_old_one() -> Result<(), Box<dyn Error>> {
     }
     assert!(fs::read_to_string(&path)?.starts_with("three"));
     assert!(fs::read_to_string(folder.path().join("a.log.old"))?.starts_with("one"));
+    log.most = 1000;
     log.say("a\u{1b}[31m\nb");
     assert!(fs::read_to_string(&path)?.ends_with(" a [31m b\n"));
     Ok(())
