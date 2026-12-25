@@ -4,6 +4,7 @@
 //! files stay the system's.
 
 use std::{
+    cell::RefCell,
     ffi::OsString,
     path::{Path, PathBuf},
     rc::Rc,
@@ -27,17 +28,28 @@ use crate::{
     window::RemoteWindow,
 };
 
+/// macOS without a display never says that the app ends: that comes from its
+/// application object, which only windows of the host have. Without it Herdr
+/// would not save its documents.
+const ENDS_SILENTLY: bool = cfg!(target_os = "macos");
+
 pub(crate) struct RemotePlatform {
     /// Without a display.
     inner: Rc<dyn Platform>,
     shared: Rc<Shared>,
+    /// What GPUI does at the end, where the system does not call it.
+    on_quit: RefCell<Option<Box<dyn FnMut() -> bool>>>,
 }
 
 impl RemotePlatform {
     pub fn new(inner: Rc<dyn Platform>, link: Link) -> Self {
         let shared = Rc::new(Shared::new(link));
         shared.pickers.read_on(inner.background_executor());
-        Self { inner, shared }
+        Self {
+            inner,
+            shared,
+            on_quit: RefCell::default(),
+        }
     }
 
     fn open(&self, path: &Path, reveal: bool) {
@@ -74,7 +86,18 @@ impl Platform for RemotePlatform {
     }
 
     fn quit(&self) {
-        self.inner.quit();
+        if !ENDS_SILENTLY {
+            return self.inner.quit();
+        }
+        let callback = self.on_quit.take();
+        // Later, because GPUI is in the middle of an update now.
+        let end = async move {
+            if let Some(mut callback) = callback {
+                callback();
+            }
+            std::process::exit(0);
+        };
+        self.foreground_executor().spawn(end).detach();
     }
 
     fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<OsString>) {
@@ -163,7 +186,11 @@ impl Platform for RemotePlatform {
     }
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {
-        self.inner.on_quit(callback);
+        if ENDS_SILENTLY {
+            *self.on_quit.borrow_mut() = Some(callback);
+        } else {
+            self.inner.on_quit(callback);
+        }
     }
 
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
@@ -178,13 +205,11 @@ impl Platform for RemotePlatform {
         self.inner.on_system_wake(callback);
     }
 
-    fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
-        self.inner.set_menus(menus, keymap);
-    }
+    /// There is no menu bar and no Dock, and on macOS asking for them makes a
+    /// connection to the screen, which a login over SSH may not have.
+    fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {}
 
-    fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
-        self.inner.set_dock_menu(menu, keymap);
-    }
+    fn set_dock_menu(&self, _menu: Vec<MenuItem>, _keymap: &Keymap) {}
 
     fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>) {
         self.inner.on_app_menu_action(callback);
