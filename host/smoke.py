@@ -176,7 +176,7 @@ def look_and_stop(serve_socket):
         env=environment(HERDR_APP_HOME=str(APP)))
     probe(serve_socket, "wait smoke", "screen")
     ours = [line.split(None, 1) for line in run("ps", "-A", "-ww", "-o", "pid=,args=").splitlines()]
-    terminal = [int(words[0]) for words in ours if words[1:] == ["sleep 4711"]]
+    terminal = [int(words[0]) for words in ours if words[1:] and words[1].strip() == "sleep 4711"]
     if len(terminal) != 1:
         raise Failed(f"the terminal does not run: {terminal}")
     # Herdr writes this when its window closes, with everything else it saves then.
@@ -236,24 +236,35 @@ def service():
         agent.unlink()
 
 
+def show_logs():
+    crashes = (HOME / "Library/Logs/DiagnosticReports").glob("yebisu-*")
+    for path in (STATE / "serve.log", STATE / "window.log", *crashes):
+        if path.exists():
+            print(f"--- {path}\n{path.read_text(errors='replace')[-8000:]}", flush=True)
+
+
 def main(arguments):
     if arguments not in ([], ["--service"]):
         sys.exit(__doc__)
+    parts = [window_alone, install, resident, *([service] if arguments else [])]
+    failed = []
     try:
-        window_alone()
-        install()
-        resident()
-        if arguments:
-            service()
-    except (Failed, subprocess.TimeoutExpired) as error:
-        print(f"smoke.py: {error}", flush=True)
-        for name in ("serve.log", "window.log"):
-            if (STATE / name).exists():
-                print(f"--- {name}\n{(STATE / name).read_text(errors='replace')[-8000:]}", flush=True)
-        sys.exit(1)
+        for part in parts:
+            print(f"--- {part.__name__}", flush=True)
+            try:
+                part()
+            except (Failed, OSError, subprocess.TimeoutExpired) as error:
+                failed.append(part.__name__)
+                print(f"smoke.py: {error}", flush=True)
+                show_logs()
+                # Whatever it left must not disturb the next one.
+                if PROGRAM.exists():
+                    subprocess.run([PROGRAM, "stop"], env=environment(), capture_output=True)
     finally:
         if shutil.which("herdr-core"):
             subprocess.run(["herdr-core", "server", "stop"], stdout=subprocess.DEVNULL)
+    if failed:
+        sys.exit(f"smoke.py: failed: {', '.join(failed)}")
 
 
 if __name__ == "__main__":
