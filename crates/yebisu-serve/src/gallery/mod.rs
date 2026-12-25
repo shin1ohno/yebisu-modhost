@@ -18,7 +18,7 @@ use std::{
 
 use yebisu_scene_wire::{GalleryAnswer, GalleryAsk, GalleryItem, GalleryKind};
 
-pub use entry::{Look, Reader};
+pub use entry::Reader;
 pub use work::Gallery;
 
 use crate::{Result, client::Client};

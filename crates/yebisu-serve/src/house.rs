@@ -139,7 +139,7 @@ impl House {
         }
         let mut input = Tee::new(input);
         let message = read_message(&mut input)?.ok_or(Error::Hello)?;
-        input.take();
+        input.kept();
         let ClientMessage::Control(hello) = ClientMessage::read(&message)? else {
             return Err(Error::Hello);
         };
@@ -205,7 +205,7 @@ impl House {
         let mut strikes = Strikes::default();
         loop {
             let read = read_message(&mut input);
-            let bytes = input.take();
+            let bytes = input.kept();
             let message = match read {
                 Ok(Some(message)) => Some(message),
                 Ok(None) => return Ok(()),
@@ -325,6 +325,8 @@ impl Guide {
                         self.client.lead_here();
                         continue;
                     }
+                    // It listened a moment ago, so it ends.
+                    thread::sleep(Duration::from_millis(100));
                 }
                 // It is there again: the client dials anew and sees it.
                 State::Ready(count) if count != last => return self.client.close(),
@@ -367,7 +369,7 @@ impl Guide {
                 // The client judges it.
                 Err(_) => None,
             };
-            let bytes = input.take();
+            let bytes = input.kept();
             if let Some(message) = &message {
                 self.house.album.see(self.client.id, message);
                 // A tile alone uses up its number too.

@@ -69,10 +69,11 @@ fn every_spot_shows_its_mod_and_keeps_the_terminal() {
 #[test]
 fn a_replaced_piece_stands_where_the_shipped_one_was() {
     let window = build(&main(), &[part("mine", "tabs")], "Try mine");
-    let line = window.to_string();
-    assert!(!line.contains("sheet-tabs"), "{line}");
-    let root = window.pointer("/children/1/children/0/content/mod");
-    assert_eq!(root, Some(&json!("mine")), "{window:#}");
+    let bar = window.pointer("/children/1/children/0");
+    let mine = bar.and_then(|bar| bar.pointer("/content/mod"));
+    assert_eq!(mine, Some(&json!("mine")), "{window:#}");
+    // As high as Herdr's own.
+    assert_eq!(bar.and_then(node_px), Some(46.0));
 }
 
 #[test]

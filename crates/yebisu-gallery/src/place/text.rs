@@ -6,7 +6,10 @@ use std::{
     borrow::Cow,
     ops::Range,
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use fancy_regex::{Regex, RegexBuilder};
@@ -18,6 +21,14 @@ const PATIENCE: usize = 5_000_000;
 /// The first patterns that could not be read or gave up, for the tests.
 static FAULTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 const MOST_FAULTS: usize = 100;
+/// How often a pattern gave up or was broken, on any thread.
+static FAULT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Compared before and after some work, it tells whether something may have been
+/// missed.
+pub fn fault_count() -> usize {
+    FAULT_COUNT.load(Ordering::Relaxed)
+}
 
 pub fn faults() -> Vec<String> {
     FAULTS
@@ -27,6 +38,7 @@ pub fn faults() -> Vec<String> {
 }
 
 fn fault(pattern: &str) {
+    FAULT_COUNT.fetch_add(1, Ordering::Relaxed);
     let mut faults = FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
     if faults.len() < MOST_FAULTS {
         faults.push(pattern.to_owned());

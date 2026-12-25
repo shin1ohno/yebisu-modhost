@@ -196,18 +196,18 @@ impl Reader {
         })
     }
 
-    pub fn find(&self, look: &Look) -> Findable {
+    pub fn find(&self, look: &Look) -> Result<Findable> {
         let folders: Vec<_> = look
             .plan
             .mods
             .values()
             .map(|folder| folder.folder.as_path())
             .collect();
-        Findable {
-            findings: scan_plan(&look.plan),
+        Ok(Findable {
+            findings: scan_plan(&look.plan)?,
             tools: wanted(&look.root, &look.plan.base, &folders, &self.programs),
             licence: licence(&look.root, &look.plan.base),
-        }
+        })
     }
 
     pub fn entry(&self, key: &str) -> Result<Listed> {

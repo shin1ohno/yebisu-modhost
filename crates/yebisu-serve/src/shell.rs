@@ -31,7 +31,7 @@ pub fn path(home: &std::path::Path) -> OsString {
 
 fn join(paths: &[OsString], usual: impl Iterator<Item = PathBuf>) -> OsString {
     let mut folders: Vec<PathBuf> = Vec::new();
-    let all = paths.iter().flat_map(env::split_paths);
+    let all = paths.iter().flat_map(|path| env::split_paths(path));
     for folder in all.chain(usual) {
         // An empty or relative one means another folder for each program.
         if folder.is_absolute() && !folders.contains(&folder) {

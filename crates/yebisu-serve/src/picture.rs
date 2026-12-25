@@ -69,6 +69,7 @@ impl Album {
     /// The host sent this. What cannot be understood is the client's to judge.
     pub fn see(&self, client: u64, message: &RawMessage) {
         let mut shown = self.shown();
+        let shown = &mut *shown;
         let is_current = client == shown.client;
         let Some(decoder) = shown.decoder.as_mut().filter(|_| is_current) else {
             return;

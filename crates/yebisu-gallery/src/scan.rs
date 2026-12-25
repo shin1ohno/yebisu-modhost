@@ -1,12 +1,15 @@
 //! What the code of an entry would do, as far as reading it tells. Names that a
 //! script makes at run time escape it; the texts for the person say so.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ffi::OsStr, fs, os::unix::fs::PermissionsExt, path::Path};
 
-use crate::place::{
-    Plan,
-    files::sources,
-    text::{Groups, patterns},
+use crate::{
+    Result,
+    install::each_file,
+    place::{
+        Plan,
+        text::{self, Groups, fault_count, patterns},
+    },
 };
 
 patterns! {
@@ -15,7 +18,8 @@ patterns! {
     COMMAND = r#"\b(?:command|program|run)["']?\s*:\s*\[\s*["']([^"'\n]{1,200})["']"#;
     CORE = r"(?<![\w.])hc\(";
     SHELL_TEXT = r#"["'](?:-l?c|-ce|-lic)["']\s*,\s*(?:"((?:[^"\\\n]|\\.)+)"|'((?:[^'\\\n]|\\.)+)'|`((?:[^`\\]|\\.)+)`)"#;
-    SHELL_WORD = r"(?:^|[|;&(\n]|\$\(|&&|\|\||\bthen\b|\bdo\b|\belse\b)\s*(?:\w+=\S*\s+)*([A-Za-z][\w.+-]{1,40})(?=\s|$|[;|&)])";
+    /// The word after the start of a command, and after words that take one.
+    SHELL_WORD = r"(?:^|[|;&(\n{!])\s*(?:(?:if|then|elif|else|while|until|do|time|exec|command|nohup|sudo|env)\s+)*(?:\w+=\S*\s+)*([A-Za-z][\w.+-]{1,40})(?=\s|$|[;|&)])";
     HOST = r#"(?:https?|wss?)://(?:[^\s/"'`$@]{1,200}@)?([A-Za-z0-9][A-Za-z0-9.-]{1,200})"#;
     WRITES = r"(?<![\w.])(?:writeTextFile|writeFile|appendFile|mkdir|rm|rmdir|unlink|rename|copyFile|symlink|cp)\(|\bfs\w*\.(?:writeFile|appendFile|mkdir|rm|rmdir|unlink|rename|copyFile|symlink|cp)\(";
     NETWORK = r#"(?<![\w.])(?:fetch|connect)\(|\bnew WebSocket\(|from\s*["'](?:node:)?(?:net|http|https|dgram)["']"#;
@@ -59,6 +63,11 @@ pub struct Findings {
     pub uses_network: bool,
     pub writes_files: bool,
     pub reads_files: bool,
+    /// The scripts are too large to be read whole, so it may do more than this.
+    pub is_incomplete: bool,
+    /// Programs and scripts in other languages that come with it, by their
+    /// path. They were not looked into.
+    pub brought: BTreeSet<String>,
 }
 
 /// The first quoted or bare text a pattern caught.
@@ -79,6 +88,7 @@ fn name_of(command: &str) -> Option<String> {
 }
 
 pub fn scan(script: &str) -> Findings {
+    let faults = fault_count();
     let mut found = Findings {
         uses_network: NETWORK.is_in(script),
         writes_files: WRITES.is_in(script),
@@ -124,6 +134,7 @@ pub fn scan(script: &str) -> Findings {
             found.hosts.insert(host);
         }
     }
+    found.is_incomplete = fault_count() != faults;
     found
 }
 
@@ -135,14 +146,41 @@ fn is_program(word: &str) -> bool {
         && !word.ends_with('.')
 }
 
-/// What all scripts of a plan do.
-pub fn scan_plan(plan: &Plan) -> Findings {
-    let scripts: Vec<String> = plan
-        .mods
-        .values()
-        .map(|folder| sources(&folder.folder))
-        .collect();
-    scan(&scripts.join("\n"))
+/// What all scripts of a plan do: of exactly the files that an installation
+/// copies, links between them included.
+pub fn scan_plan(plan: &Plan) -> Result<Findings> {
+    let mut scripts = Vec::new();
+    let mut brought = BTreeSet::new();
+    for (name, folder) in &plan.mods {
+        each_file(&folder.folder, &folder.root, &mut |below, file| {
+            let end = below.extension().and_then(OsStr::to_str);
+            let end = end.unwrap_or_default().to_lowercase();
+            if ["js", "mjs", "cjs"].contains(&end.as_str()) {
+                scripts.extend(text::read(file));
+            } else if is_program_file(&end, file) {
+                brought.insert(format!("{name}/{}", below.display()));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(Findings {
+        brought,
+        ..scan(&scripts.join("\n"))
+    })
+}
+
+/// Something that another program can run, by its name or its rights.
+fn is_program_file(end: &str, file: &Path) -> bool {
+    let ends = [
+        "bash", "exe", "fish", "jar", "lua", "php", "pl", "ps1", "py", "rb", "sh", "ts", "wasm",
+        "zsh",
+    ];
+    let is_plain = [
+        "css", "gif", "jpg", "json", "md", "mp3", "png", "svg", "ttf", "txt", "wav",
+    ];
+    ends.contains(&end)
+        || !is_plain.contains(&end)
+            && fs::metadata(file).is_ok_and(|about| about.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(test)]

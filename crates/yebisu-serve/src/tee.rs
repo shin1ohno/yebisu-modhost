@@ -16,7 +16,7 @@ impl<R> Tee<R> {
     }
 
     /// Everything read since the last call.
-    pub fn take(&mut self) -> Vec<u8> {
+    pub fn kept(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.kept)
     }
 }

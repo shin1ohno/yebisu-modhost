@@ -1,7 +1,12 @@
 //! What the person asks of the gallery. The state file is changed so that a crash
 //! never leaves code running that was not approved, or was stopped or removed.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::Map;
 use yebisu_gallery::{
@@ -204,7 +209,7 @@ impl Gallery {
         let look = self.reader.look(self.reader.entry(key)?, None, say)?;
         let picture = pictures::picture(&look.entry, &self.places.pictures());
         let now = self.now(self.reader.listing().unwrap_or_default())?;
-        let found = self.reader.find(&look);
+        let found = self.reader.find(&look)?;
         let is_approved = now.decided.approved.get(key) == Some(&look.hash);
         let picture = picture.map(|path| path.to_string_lossy().into_owned());
         Ok(GalleryAnswer::Details {
@@ -222,7 +227,7 @@ impl Gallery {
 
     fn approval(&self, look: &Look) -> Result<GalleryAnswer> {
         let now = self.now(self.reader.listing().unwrap_or_default())?;
-        let found = self.reader.find(look);
+        let found = self.reader.find(look)?;
         Ok(GalleryAnswer::Approval {
             item: item(&look.entry, &now),
             statement: words::statement(look),
@@ -347,28 +352,24 @@ impl Gallery {
             return Vec::new();
         }
         let mut notes = Vec::new();
-        let start = std::time::Instant::now();
+        let mut has_keys = !record.keys.is_empty();
+        let start = Instant::now();
         loop {
-            std::thread::sleep(Duration::from_millis(300));
+            thread::sleep(Duration::from_millis(300));
             let Ok(shown) = self.window.herdr.shown() else {
                 if start.elapsed() > SETTLE {
                     return notes;
                 }
                 continue;
             };
-            if !record.keys.is_empty()
-                && shown
-                    .errors
-                    .iter()
-                    .any(|error| error.starts_with(KEYS_REFUSED))
-            {
+            let mut errors = shown.errors.iter();
+            if has_keys && errors.any(|error| error.starts_with(KEYS_REFUSED)) {
                 // One key that Herdr cannot read, and no key works at all.
-                match self.home.drop_keys(key) {
-                    Ok(()) => {
-                        notes.push("Herdr refused its keys, so they were left out.".to_owned())
-                    }
-                    Err(error) => notes.push(error.to_string()),
-                }
+                has_keys = false;
+                notes.push(match self.home.drop_keys(key) {
+                    Ok(()) => "Herdr refused its keys, so they were left out.".to_owned(),
+                    Err(error) => error.to_string(),
+                });
             }
             let mut errors = errors_of(&record, &shown);
             // An error can be about a file that was not there a moment ago.
@@ -444,7 +445,7 @@ impl Gallery {
         }
         self.run(opener)?;
         // A mod that fails does so on its first picture.
-        std::thread::sleep(Duration::from_millis(300));
+        thread::sleep(Duration::from_millis(300));
         let shown = self.window.herdr.shown().unwrap_or_default();
         self.done(key, errors_of(&record, &shown))
     }
@@ -463,7 +464,7 @@ impl Gallery {
             } else {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(100));
         }
         Ok(())
     }
