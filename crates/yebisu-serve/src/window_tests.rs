@@ -35,6 +35,17 @@ fn is_ready(state: &State) -> bool {
     matches!(state, State::Ready(_))
 }
 
+/// Whether this test program started it and it still runs. Of its mark only Linux
+/// tells.
+fn is_ours(id: Pid) -> Test<bool> {
+    let id = id.as_raw_nonzero().to_string();
+    let out = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &id])
+        .output()?;
+    let parent = String::from_utf8(out.stdout)?;
+    Ok(parent.trim() == std::process::id().to_string())
+}
+
 #[test]
 fn a_window_that_ends_starts_again_and_ends_when_told() -> Test {
     let root = tempfile::tempdir()?;
@@ -47,20 +58,23 @@ fn a_window_that_ends_starts_again_and_ends_when_told() -> Test {
     assert!(window.connect().is_some());
 
     // Killed from outside: the script's own process, and only while it is ours.
-    let id: i32 = fs::read_to_string(&runs)?.trim().parse()?;
-    let is_ours = |id| {
-        processes::started_by(None, &window.mark(1))
-            .iter()
-            .any(|one| one.id == id)
+    let last = || -> Test<Pid> {
+        let runs = fs::read_to_string(&runs)?;
+        let id = runs.lines().last().ok_or("it did not run")?.parse()?;
+        Pid::from_raw(id).ok_or_else(|| "no process".into())
     };
-    assert!(is_ours(id));
-    kill_process(Pid::from_raw(id).ok_or("no process")?, Signal::KILL)?;
+    let first = last()?;
+    assert!(is_ours(first)?);
+    kill_process(first, Signal::KILL)?;
     let again = |state: &State| *state == State::Ready(2);
     assert_eq!(window.wait(LONG, again), State::Ready(2));
 
     // Held for the gallery: nothing runs meanwhile.
+    let second = last()?;
+    assert!(second != first && is_ours(second)?);
     let running = window.hold(|| processes::started_by(None, &window.mark(2)));
     assert_eq!(running, Vec::new());
+    assert!(!is_ours(second)?);
     let again = |state: &State| *state == State::Ready(3);
     assert_eq!(window.wait(LONG, again), State::Ready(3));
 

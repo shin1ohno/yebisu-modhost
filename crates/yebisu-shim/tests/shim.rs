@@ -45,7 +45,7 @@ impl Host {
         }
         for name in ["pbcopy", "xdg-open"] {
             let path = folder.join("real").join(name);
-            std::fs::write(&path, "#!/bin/sh\necho \"real $0 $*\"; cat; exit 7\n")?;
+            std::fs::write(&path, "#!/bin/sh\necho \"real $0 $*\"; /bin/cat; exit 7\n")?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
         }
         Ok(Self { folder })
@@ -74,7 +74,8 @@ impl Host {
 
     fn run(&self, name: &str, arguments: &[&str], input: &str) -> Outcome<Output> {
         let folder = |part: &str| self.folder.join(part).display().to_string();
-        let path = format!("{}:{}:/usr/bin:/bin", folder("shims"), folder("real"));
+        // Nothing of the system's: macOS has a `pbpaste` of its own.
+        let path = format!("{}:{}", folder("shims"), folder("real"));
         let mut child = Command::new(self.folder.join("shims").join(name))
             .args(arguments)
             .env_clear()

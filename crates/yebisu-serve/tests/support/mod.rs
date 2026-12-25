@@ -60,7 +60,11 @@ fn git(folder: &Path, args: &[&str]) -> Test<String> {
 
 impl Host {
     pub fn new() -> Test<Self> {
-        let folder = tempfile::tempdir()?;
+        // Not the system's folder for these: on macOS it is so long that the
+        // sockets below it would have paths that are too long.
+        let folder = tempfile::Builder::new()
+            .prefix("yebisu")
+            .tempdir_in("/tmp")?;
         let host = Self {
             folder,
             entries: Vec::new(),
