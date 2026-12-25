@@ -4,13 +4,18 @@
 //! `probe <socket> [width height scale]` with logical points. Commands, one per
 //! line: `tap <text>`, `long <text>`, `type <text>`, `key <name>`,
 //! `wait <text>`, `gone <text>`, `scroll <text> <dy>`, `sleep <ms>`, `screen`,
-//! `heard`, `counts`. The first that fails ends it with status 1.
+//! `heard`, `counts`, `latency <text> <times>` (from a tap to the next picture).
+//! The first that fails ends it with status 1.
 
 #[path = "../tests/support/client.rs"]
 #[allow(dead_code)]
 mod client;
 
-use std::{io::BufRead, path::Path, time::Duration};
+use std::{
+    io::BufRead,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use client::{Client, Outcome};
 use yebisu_scene_wire::{ClientControl, Mods, Phase, Viewport};
@@ -97,6 +102,29 @@ fn run(client: &mut Client, command: &str, rest: &str) -> Outcome {
             println!("{:?}", client.counts);
             Ok(())
         }
+        "latency" => {
+            let (text, times) = rest.rsplit_once(' ').ok_or("latency <text> <times>")?;
+            latency(client, text, times.parse()?)
+        }
         other => Err(format!("unknown command {other:?}").into()),
     }
+}
+
+/// Taps when nothing has moved for a while, so the picture is the tap's.
+fn latency(client: &mut Client, text: &str, times: u32) -> Outcome {
+    let mut waits = Vec::new();
+    for n in 0..times {
+        std::thread::sleep(Duration::from_millis(300));
+        client.quiet(1_000_000 + n)?;
+        let text = find(client, text);
+        let before = client.counts.frames;
+        let start = Instant::now();
+        client.tap(&text)?;
+        client.until("a picture", |client| client.counts.frames > before)?;
+        waits.push(start.elapsed());
+    }
+    waits.sort();
+    let at = |part: usize| waits.get(waits.len() * part / 100);
+    println!("half within {:?}, 9 of 10 within {:?}", at(50), at(90));
+    Ok(())
 }
