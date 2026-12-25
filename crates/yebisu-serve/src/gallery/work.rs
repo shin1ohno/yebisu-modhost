@@ -31,6 +31,8 @@ use crate::{
 /// The app looks at its folders at least this often.
 const SETTLE: Duration = Duration::from_secs(6);
 const WINDOW_TIME: Duration = Duration::from_secs(20);
+/// How Herdr's words begin when it reads no key at all.
+const KEYS_REFUSED: &str = "keys.json was not applied";
 /// Dialogs of one entry that lie above each other.
 const MOST_DIALOGS: usize = 6;
 
@@ -354,7 +356,12 @@ impl Gallery {
                 }
                 continue;
             };
-            if !record.keys.is_empty() && shown.errors.iter().any(|error| error.contains("keys")) {
+            if !record.keys.is_empty()
+                && shown
+                    .errors
+                    .iter()
+                    .any(|error| error.starts_with(KEYS_REFUSED))
+            {
                 // One key that Herdr cannot read, and no key works at all.
                 match self.home.drop_keys(key) {
                     Ok(()) => {
@@ -580,10 +587,13 @@ impl Gallery {
     }
 }
 
-/// What Herdr says about the mods of an entry.
+/// What Herdr says about the mods and layouts of an entry.
 fn errors_of(record: &Record, shown: &Shown) -> Vec<String> {
     let mods = record.mods.values();
-    let starts: Vec<String> = mods.map(|one| format!("mod {}:", one.to)).collect();
+    let mods = mods.map(|one| format!("mod {}:", one.to));
+    let layouts = record.layouts.values();
+    let layouts = layouts.map(|name| format!("layouts/{name}.json was not applied"));
+    let starts: Vec<String> = mods.chain(layouts).collect();
     let errors = shown.errors.iter();
     errors
         .filter(|error| starts.iter().any(|start| error.starts_with(start)))

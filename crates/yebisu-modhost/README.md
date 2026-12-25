@@ -75,8 +75,10 @@ TODO.md.
 `yebisu-modhost attach --proto 1 <isolated-home> <state-directory> <mod>` serves
 one copy of one mod to the renderer at the other end of stdin and stdout, in the
 wire's frames: JSON control messages on channel 0 and publication bytes as
-numbered chunks on data channels. In the design, attach relays stdio to the
-resident `serve`; until serve exists, attach hosts the copy in its own process.
+numbered chunks on data channels. This protocol's attach hosts the copy in its
+own process. `attach` without a number, or `attach --proto 2`, is another thing:
+it relays Herdr's whole windows from the resident program, see
+[yebisu-serve](../yebisu-serve/README.md).
 The state directory holds the mod's storage and SVG sidecars and is never sent.
 
 - **Handshake.** The first frame must be a session-scoped Hello within 5 s. The

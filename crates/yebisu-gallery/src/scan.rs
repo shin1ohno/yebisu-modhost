@@ -14,7 +14,7 @@ patterns! {
     /// In an options object: `{ command: ["git", ...] }`, `run: "git"`.
     COMMAND = r#"\b(?:command|program|run)["']?\s*:\s*\[\s*["']([^"'\n]{1,200})["']"#;
     CORE = r"(?<![\w.])hc\(";
-    SHELL_TEXT = r#"["'](?:-l?c|-ce|-lic)["']\s*,\s*(?:"((?:[^"\\\n]|\\.){1,4000})"|'((?:[^'\\\n]|\\.){1,4000})'|`((?:[^`\\]|\\.){1,8000})`)"#;
+    SHELL_TEXT = r#"["'](?:-l?c|-ce|-lic)["']\s*,\s*(?:"((?:[^"\\\n]|\\.)+)"|'((?:[^'\\\n]|\\.)+)'|`((?:[^`\\]|\\.)+)`)"#;
     SHELL_WORD = r"(?:^|[|;&(\n]|\$\(|&&|\|\||\bthen\b|\bdo\b|\belse\b)\s*(?:\w+=\S*\s+)*([A-Za-z][\w.+-]{1,40})(?=\s|$|[;|&)])";
     HOST = r#"(?:https?|wss?)://(?:[^\s/"'`$@]{1,200}@)?([A-Za-z0-9][A-Za-z0-9.-]{1,200})"#;
     WRITES = r"(?<![\w.])(?:writeTextFile|writeFile|appendFile|mkdir|rm|rmdir|unlink|rename|copyFile|symlink|cp)\(|\bfs\w*\.(?:writeFile|appendFile|mkdir|rm|rmdir|unlink|rename|copyFile|symlink|cp)\(";

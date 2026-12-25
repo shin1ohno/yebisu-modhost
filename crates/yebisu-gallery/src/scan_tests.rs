@@ -17,19 +17,23 @@ fn programs_are_found_where_the_code_starts_them() {
 
 #[test]
 fn a_shell_script_is_looked_into() {
-    let script = r#"exec("sh", ["-lc", "cd /tmp && FOO=1 jq . a.json | sort; if true; then curl -s x; fi; rm -f b"])"#;
-    let found = scan(script);
-    assert!(found.runs_shell);
-    assert_eq!(words(&found.programs), ["curl", "jq", "rm", "sh", "sort"]);
+    let script = "cd /tmp && FOO=1 jq . a.json | sort; if true; then curl -s x; fi; rm -f b";
+    let expected = ["curl", "jq", "rm", "sh", "sort"];
+    for quote in ["\"", "'", "`"] {
+        let found = scan(&format!("exec('sh', ['-lc', {quote}{script}{quote}])"));
+        assert!(found.runs_shell, "{quote}");
+        assert_eq!(words(&found.programs), expected, "{quote}");
+    }
+    let found = scan(&format!("exec('sh', ['-c', '{script}'])"));
     // `rm` is a program that changes files.
     assert!(found.writes_files);
 }
 
 #[test]
 fn a_name_made_at_run_time_is_said_to_be_unknown() {
-    let found = scan("exec(tool, args); spawn(`${dir}/x`)");
+    let found = scan("exec(tool, args); spawn(`${dir}/x`); exec(`${dir}/${name}`)");
     assert!(found.starts_others);
-    assert_eq!(found.programs, Default::default());
+    assert_eq!(words(&found.programs), ["x"]);
 }
 
 #[test]

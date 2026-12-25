@@ -17,10 +17,10 @@ pub mod names;
 pub mod needs;
 pub mod plan;
 mod prune;
-mod shown;
-mod spot;
+pub(crate) mod shown;
+pub(crate) mod spot;
 pub mod text;
-mod ways;
+pub(crate) mod ways;
 pub mod window;
 pub mod words;
 

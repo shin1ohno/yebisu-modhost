@@ -20,12 +20,16 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// What a login leaves in the environment that is no business of a program
 /// which outlives it. Everything a terminal of Herdr or this session's agent
 /// adds is left out too.
-const KEPT: [&str; 21] = [
+const KEPT: [&str; 27] = [
+    "ALL_PROXY",
     "HOME",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
     "LANG",
     "LANGUAGE",
     "LOGNAME",
     "NIX_PATH",
+    "NO_PROXY",
     "PATH",
     "SHELL",
     "SSL_CERT_DIR",
@@ -40,6 +44,8 @@ const KEPT: [&str; 21] = [
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",
+    "all_proxy",
+    "http_proxy",
     "https_proxy",
     "no_proxy",
 ];

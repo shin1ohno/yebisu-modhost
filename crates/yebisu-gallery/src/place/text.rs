@@ -38,6 +38,17 @@ macro_rules! patterns {
     ($($(#[$note:meta])* $name:ident = $text:expr;)+) => {
         $($(#[$note])* static $name: std::sync::LazyLock<$crate::place::text::Pattern> =
             std::sync::LazyLock::new(|| $crate::place::text::Pattern::new($text));)+
+
+        /// For the test that all of them can be read: a broken one only matches
+        /// nothing.
+        #[cfg(test)]
+        pub(crate) fn broken_patterns() -> Vec<&'static str> {
+            let mut broken = Vec::new();
+            $(if $name.is_broken() {
+                broken.push(stringify!($name));
+            })+
+            broken
+        }
     };
 }
 pub(crate) use patterns;
@@ -79,6 +90,11 @@ impl Pattern {
             fault(text.as_ref());
         }
         Self(built.ok())
+    }
+
+    #[cfg(test)]
+    pub fn is_broken(&self) -> bool {
+        self.0.is_none()
     }
 
     /// Without regard to upper and lower case.

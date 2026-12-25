@@ -2,21 +2,10 @@ use serde_json::json;
 
 use super::{super::layout::is_block_id, *};
 
+/// Herdr's own window, as herdr-app 0.1.21 ships it.
 fn main() -> Value {
-    json!({"type": "row", "id": "root", "children": [
-        {"type": "column", "id": "sidebar", "size": {"px": 240}, "children": [
-            {"type": "block", "id": "sidebar-top", "content": {"mod": "sheet-side", "props": {"part": "top"}}},
-            {"type": "column", "id": "sidebar-lists", "children": [
-                {"type": "block", "id": "spaces", "content": {"mod": "sheet-side", "props": {"part": "spaces"}}},
-                {"type": "block", "id": "agents", "content": {"mod": "sheet-side", "props": {"part": "agents"}}}]},
-            {"type": "block", "id": "sidebar-foot", "content": {"mod": "sheet-side", "props": {"part": "foot"}}}]},
-        {"type": "column", "id": "work", "children": [
-            {"type": "block", "id": "tabs", "size": {"px": 40}, "content": {"mod": "sheet-tabs"}},
-            {"type": "row", "id": "main", "children": [
-                {"type": "block", "id": "terminal", "content": {"tab": true}},
-                {"type": "stack", "id": "panel", "hidden": true, "size": {"px": 360}, "children": [
-                    {"type": "block", "id": "files", "content": {"mod": "files"}},
-                    {"type": "block", "id": "changes", "content": {"mod": "changes"}}]}]}]}]})
+    let text = include_str!("../../tests/data/main.json");
+    serde_json::from_str(text).unwrap_or_default()
 }
 
 fn part(of: &str, at: Spot) -> Part {
@@ -71,7 +60,7 @@ fn every_spot_shows_its_mod_and_keeps_the_terminal() {
         let window = build(&main(), &[part("mine", spot)], "Try mine");
         let line = window.to_string();
         assert!(line.contains("\"mine\""), "{spot}: {line}");
-        assert!(line.contains("\"tab\":true"), "{spot}: {line}");
+        assert!(line.contains("\"tab\":\"active\""), "{spot}: {line}");
         assert_eq!(text(&window, "title"), Some("Try mine"));
         check(&window);
     }

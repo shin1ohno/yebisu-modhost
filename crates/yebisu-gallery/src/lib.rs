@@ -43,6 +43,8 @@ fn is_direction(c: char) -> bool {
 }
 
 #[cfg(test)]
+mod patterns_tests;
+#[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
 #[cfg(test)]

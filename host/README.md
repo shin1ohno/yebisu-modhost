@@ -24,7 +24,7 @@ The contract with the client is docs/remote-scene.md in yebisu.
 
 ```sh
 git submodule update --init --recursive host/herdr-app
-host/build.py              # host/target/yebisu-window and host/target/shims
+host/build.py              # host/target/yebisu-window, shims and defaults
 host/build.py test         # tests of remote-window
 host/build.py clippy
 ```
@@ -65,6 +65,9 @@ GitHub by itself.
 applies, port it: it has a mark (`YEBISU`) at each place.
 
 ## Run
+
+`yebisu-modhost serve` runs it ([yebisu-serve](../crates/yebisu-serve/README.md)). By
+hand:
 
 ```sh
 YEBISU_REMOTE=/path/to/socket \

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Builds yebisu-window: the unmodified herdr-app with two dependencies replaced.
 
-  build.py [build]      target/yebisu-window and target/shims
+  build.py [build]      target/yebisu-window, target/shims and target/defaults
   build.py shims        only target/shims
+  build.py defaults     only target/defaults, Herdr's own layouts, mods and keys
   build.py test         the tests of remote-window
   build.py clippy       lints of remote-window and platform
   build.py lock         writes both lock files anew after a change of dependencies
@@ -180,8 +181,17 @@ def build():
     cargo("build", "--locked", "--release", "--bin", "herdr-app",
           env={"YEBISU_HERDR_VERSION": f"{version} ({commit})"})
     install("herdr-app", TARGET / "yebisu-window")
+    copy_defaults()
     build_shims()
     print(TARGET / "yebisu-window")
+
+
+def copy_defaults():
+    """What the gallery's placement compares with, of the same commit as the window."""
+    check_submodule()
+    prefix = "defaults/"
+    names = [name.removeprefix(prefix) for name in tracked(APP) if name.startswith(prefix)]
+    mirror(APP / prefix, names, TARGET / "defaults", {})
 
 
 def build_shims():
@@ -207,6 +217,8 @@ def main(arguments):
         build()
     elif command == "shims" and not rest:
         build_shims()
+    elif command == "defaults" and not rest:
+        copy_defaults()
     elif command == "test":
         cargo("test", "--locked", "--release", *rest, cwd=HOST)
     elif command == "clippy":

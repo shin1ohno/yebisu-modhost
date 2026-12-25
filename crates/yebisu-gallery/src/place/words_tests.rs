@@ -14,18 +14,20 @@ fn sentences_name_spots() {
 
 #[test]
 fn the_first_paragraph_is_the_lead() {
-    let docs =
-        "<!-- x -->\n# Tiny Clock\n\n![shot](a.png)\n\nA status bar with the **time**.\n\nMore.";
+    let docs = "<!-- x -->\n# Tiny Clock\n\n![shot](a.png)\n\nA status bar with the **time** and the date.\n\nMore.";
     let (title, lead) = lead(docs);
     assert_eq!(title, "Tiny Clock");
-    assert!(lead.contains("A status bar with the time."), "{lead}");
+    assert!(
+        lead.contains("A status bar with the time and the date."),
+        "{lead}"
+    );
 }
 
 #[test]
 fn documents_that_say_what_it_is_place_it() {
-    let docs = "# clock\n\nA status bar with the time.\n";
+    let docs = "# clock\n\nA status bar with the time and the date.\n";
     let place = by_words(docs, "clock").map(|(place, _)| place.spot);
-    assert_eq!(place, Some("bottom"));
+    assert_eq!(place, Some("status"));
     let docs = "Add `clock` next to it, `\"size\": {\"px\": 34}`.";
     assert_eq!(size_near(docs, "clock"), Some(34.0));
 }
