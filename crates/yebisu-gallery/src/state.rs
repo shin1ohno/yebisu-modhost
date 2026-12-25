@@ -1,0 +1,98 @@
+//! What the person decided: which content may run, what is installed, and
+//! whether anything of the gallery runs at all. One file, always whole.
+
+use std::{collections::BTreeMap, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Result, disk, index::Listed, place::Kind};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// The stop switch for everything.
+    pub stopped: bool,
+    /// The hash of the content that may run, by entry.
+    pub approved: BTreeMap<String, String>,
+    pub installed: BTreeMap<String, Installed>,
+}
+
+/// An installed entry, with enough to install it again without the index.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Installed {
+    /// Of the content that is installed.
+    pub hash: String,
+    /// The entry's own stop switch.
+    pub stopped: bool,
+    pub is_layout: bool,
+    pub repository: String,
+    pub commit: String,
+    pub path: String,
+    pub name: String,
+    pub blurb: String,
+    pub stars: u32,
+    pub layout_files: Vec<String>,
+    /// The commits of other repositories that parts of it come from.
+    pub others: BTreeMap<String, String>,
+}
+
+impl Installed {
+    pub fn new(entry: &Listed, hash: String, others: BTreeMap<String, String>) -> Self {
+        Self {
+            hash,
+            stopped: false,
+            is_layout: entry.kind == Kind::Layout,
+            repository: entry.repository.clone(),
+            commit: entry.commit.clone(),
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            blurb: entry.blurb.clone(),
+            stars: entry.stars,
+            layout_files: entry.layout_files.clone(),
+            others,
+        }
+    }
+
+    pub fn listed(&self, key: &str) -> Listed {
+        Listed {
+            key: key.to_owned(),
+            kind: if self.is_layout {
+                Kind::Layout
+            } else {
+                Kind::Mod
+            },
+            repository: self.repository.clone(),
+            commit: self.commit.clone(),
+            path: self.path.clone(),
+            name: self.name.clone(),
+            blurb: self.blurb.clone(),
+            stars: self.stars,
+            pushed: String::new(),
+            layout_files: self.layout_files.clone(),
+            mod_names: Vec::new(),
+            picture: None,
+        }
+    }
+}
+
+/// The file the state is kept in.
+pub struct StateFile(PathBuf);
+
+impl StateFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn read(&self) -> Result<State> {
+        disk::read_json(&self.0)
+    }
+
+    /// Changes the state in one step.
+    pub fn change(&self, change: impl FnOnce(&mut State)) -> Result<State> {
+        let mut state = self.read()?;
+        change(&mut state);
+        disk::write_json(&self.0, &state)?;
+        Ok(state)
+    }
+}
