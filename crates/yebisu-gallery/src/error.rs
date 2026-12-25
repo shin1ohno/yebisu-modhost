@@ -1,0 +1,38 @@
+//! The crate root error. Its texts are shown to the person.
+
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// herdr-app's folder `defaults` is not where it should be.
+    #[error("Herdr's own layout cannot be read: {}", .0.display())]
+    Defaults(PathBuf),
+    /// A folder of an entry is larger than any mod needs.
+    #[error("{} is too large to install", .0.display())]
+    TooLarge(PathBuf),
+    /// The files that arrived are not those of the commit that was asked for.
+    #[error("the repository sent another commit than the gallery names")]
+    Commit,
+    #[error("the gallery's index {0}")]
+    Index(&'static str),
+    /// There is no index on this host yet; why, if a try failed.
+    #[error("this host has no list of the gallery yet{}", because(.0))]
+    NoIndex(String),
+    #[error("{name}: {why}")]
+    Program { name: &'static str, why: String },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+fn because(why: &str) -> String {
+    if why.is_empty() {
+        String::new()
+    } else {
+        format!(": {why}")
+    }
+}
+
+/// The crate's result, with [`Error`] by default.
+pub type Result<T, E = Error> = std::result::Result<T, E>;

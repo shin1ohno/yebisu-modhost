@@ -1,0 +1,30 @@
+yebisu-window
+Copyright 2026 shin1ohno
+
+This directory is licensed under the Apache License, Version 2.0 (../LICENSE).
+It builds and changes the following works.
+
+herdr-app (submodule herdr-app/, not changed)
+    https://github.com/herdrdev/herdr-app
+    commit 3178841720b12451d9a09e21ec2a09a6b5279776, Apache-2.0
+    Its own notices are in herdr-app/THIRD-PARTY-NOTICES and herdr-app/licenses.
+
+gpui-pre 0.3.14 (patches/gpui-pre.patch)
+    https://github.com/zed-industries/zed, snapshot of f126950, Apache-2.0
+    Base: vendor/gpui-pre of herdr-app at the commit above, which carries
+    Herdr's own patches (herdr-app/vendor/PATCHES.md).
+    Change, marked YEBISU in the code: a frame also collects notes, that is
+    where elements react to a pointer, where scroll containers have more, and
+    which text was painted where. PlatformWindow gets two methods with empty
+    defaults that hand the notes and the key contexts of the focus to the
+    window. No behaviour changes for a platform that does not ask.
+
+gpui-pre-platform 0.3.14 (platform/)
+    https://crates.io/crates/gpui-pre-platform, checksum
+    86a2a4a341e905e5dfd6f128ff829509a4053f75e29aa34fa58537a0a3a03ed5, Apache-2.0
+    Changes: application() uses yebisu-remote-window when YEBISU_REMOTE is set;
+    the dependency on it; the benches, which need Zed's workspace, are left out.
+
+Slug's coverage estimate, by Eric Lengyel, MIT
+    remote-window/src/outline_tests.rs has a port of GPUI's shader, which is
+    adapted from it, to compare pictures with. Tests only.

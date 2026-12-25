@@ -1,0 +1,622 @@
+//! What the person asks of the gallery. The state file is changed so that a crash
+//! never leaves code running that was not approved, or was stopped or removed.
+
+use std::{
+    collections::BTreeSet,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::Map;
+use yebisu_gallery::{
+    index::{Listed, Listing, Query},
+    install::{Docking, Home, Opener, Record, Records},
+    place::Kind,
+    state::{Installed, State as Decided, StateFile},
+};
+use yebisu_scene_wire::{
+    GalleryAnswer, GalleryAsk, GalleryItem, GalleryKind, limits::MAX_GALLERY_PAGE,
+};
+
+use super::{
+    entry::{Look, Reader},
+    item_of, pictures,
+    refresh::{self, Tries},
+    words,
+};
+use crate::{
+    Error, Result,
+    herdr::Shown,
+    log::Log,
+    places::Places,
+    window::{State, Window},
+};
+
+/// The app looks at its folders at least this often.
+const SETTLE: Duration = Duration::from_secs(6);
+const WINDOW_TIME: Duration = Duration::from_secs(20);
+/// How Herdr's words begin when it reads no key at all.
+const KEYS_REFUSED: &str = "keys.json was not applied";
+/// Dialogs of one entry that lie above each other.
+const MOST_DIALOGS: usize = 6;
+
+type Say<'a> = &'a dyn Fn(&str);
+
+pub struct Gallery {
+    places: Places,
+    reader: Reader,
+    state: StateFile,
+    home: Home,
+    window: Window,
+    log: Arc<Log>,
+}
+
+/// What is known about all entries at one moment.
+struct Now {
+    decided: Decided,
+    records: Records,
+    shown: Shown,
+    tries: Tries,
+    listing: Arc<Listing>,
+}
+
+fn refused(text: &str) -> Error {
+    Error::Refused(text.to_owned())
+}
+
+/// Whether the window shows something of the entry.
+fn is_shown(record: &Record, shown: &Shown) -> bool {
+    record.layouts.values().any(|name| *name == shown.layout)
+        || record
+            .mods
+            .values()
+            .any(|one| shown.overlays.contains(&one.to))
+}
+
+impl Gallery {
+    pub fn new(places: &Places, reader: Reader, window: Window, log: Arc<Log>) -> Self {
+        Self {
+            state: StateFile::new(places.gallery_state()),
+            home: Home::new(&places.app),
+            places: places.clone(),
+            reader,
+            window,
+            log,
+        }
+    }
+
+    /// Brings the app home in line with what was decided. Call it before the
+    /// window starts.
+    pub fn repair(&self) -> Result<()> {
+        for id in self.home.repair()? {
+            self.log
+                .say(format!("undid an installation cut short: {id}"));
+        }
+        let decided = self.state.read()?;
+        let may_run = |key: &String| {
+            let installed = decided.installed.get(key);
+            !decided.stopped
+                && installed
+                    .is_some_and(|one| !one.stopped && decided.approved.get(key) == Some(&one.hash))
+        };
+        let records = self.home.records()?;
+        for key in records.keys().filter(|key| !may_run(key)) {
+            self.log.say(format!("took out what may not run: {key}"));
+            self.home.remove(key)?;
+        }
+        for (key, installed) in &decided.installed {
+            if may_run(key)
+                && !records.contains_key(key)
+                && let Err(error) = self.put_back(key, installed, &|_| {})
+            {
+                self.log.say(format!("cannot install {key} again: {error}"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn answer(&self, ask: GalleryAsk, say: Say<'_>) -> Result<GalleryAnswer> {
+        match ask {
+            GalleryAsk::List {
+                kind,
+                query,
+                installed,
+                offset,
+                limit,
+            } => {
+                let query = Query {
+                    kind: kind.map(|kind| match kind {
+                        GalleryKind::Mod => Kind::Mod,
+                        GalleryKind::Layout => Kind::Layout,
+                    }),
+                    words: query,
+                };
+                self.list(&query, installed, offset, limit)
+            }
+            GalleryAsk::Details { key } => self.details(&key, say),
+            GalleryAsk::Install { key } => self.install(&key, None, say),
+            GalleryAsk::Approve { key, hash } => self.install(&key, Some(hash), say),
+            GalleryAsk::Open { key, way } => self.open(&key, way.into()),
+            GalleryAsk::Close { key } => self.close(&key),
+            GalleryAsk::Remove { key } => self.remove(&key, say),
+            GalleryAsk::Stop { key: Some(key) } => self.stop(&key, say),
+            GalleryAsk::Stop { key: None } => self.stop_all(say),
+            GalleryAsk::Start { key: Some(key) } => self.start(&key, say),
+            GalleryAsk::Start { key: None } => self.start_all(say),
+            GalleryAsk::Unknown => Err(refused("This host does not know this request.")),
+        }
+    }
+
+    fn now(&self, listing: Arc<Listing>) -> Result<Now> {
+        Ok(Now {
+            decided: self.state.read()?,
+            records: self.home.records()?,
+            // Without a window nothing is open.
+            shown: self.window.herdr.shown().unwrap_or_default(),
+            tries: refresh::read(&self.places),
+            listing,
+        })
+    }
+
+    fn list(
+        &self,
+        query: &Query,
+        is_installed: bool,
+        offset: u32,
+        limit: u16,
+    ) -> Result<GalleryAnswer> {
+        let listing = self.reader.listing();
+        // What is installed can be told without the index.
+        let listing = if is_installed {
+            listing.unwrap_or_default()
+        } else {
+            listing?
+        };
+        let now = self.now(listing.clone())?;
+        let installed = Listing {
+            entries: now
+                .decided
+                .installed
+                .iter()
+                .map(|(key, one)| {
+                    listing
+                        .find(key)
+                        .cloned()
+                        .unwrap_or_else(|| one.listed(key))
+                })
+                .collect(),
+            ..Listing::default()
+        };
+        let from = if is_installed { &installed } else { &*listing };
+        let found = from.search(query);
+        let page = found
+            .iter()
+            .skip(offset as usize)
+            .take(limit.min(MAX_GALLERY_PAGE).into());
+        Ok(GalleryAnswer::List {
+            total: u32::try_from(found.len()).unwrap_or(u32::MAX),
+            offset,
+            items: page.map(|entry| item(entry, &now)).collect(),
+            stopped: now.decided.stopped,
+            stale: match listing.problem {
+                Some(_) => listing.made.clone(),
+                None => String::new(),
+            },
+        })
+    }
+
+    fn details(&self, key: &str, say: Say<'_>) -> Result<GalleryAnswer> {
+        let look = self.reader.look(self.reader.entry(key)?, None, say)?;
+        let picture = pictures::picture(&look.entry, &self.places.pictures());
+        let now = self.now(self.reader.listing().unwrap_or_default())?;
+        let found = self.reader.find(&look)?;
+        let is_approved = now.decided.approved.get(key) == Some(&look.hash);
+        let picture = picture.map(|path| path.to_string_lossy().into_owned());
+        Ok(GalleryAnswer::Details {
+            item: item(&look.entry, &now),
+            text: look.entry.blurb.clone(),
+            needs: words::needs(&look, &found),
+            facts: Box::new(words::facts(
+                &look,
+                found,
+                is_approved,
+                picture.unwrap_or_default(),
+            )),
+        })
+    }
+
+    fn approval(&self, look: &Look) -> Result<GalleryAnswer> {
+        let now = self.now(self.reader.listing().unwrap_or_default())?;
+        let found = self.reader.find(look)?;
+        Ok(GalleryAnswer::Approval {
+            item: item(&look.entry, &now),
+            statement: words::statement(look),
+            needs: words::needs(look, &found),
+            facts: Box::new(words::facts(look, found, false, String::new())),
+        })
+    }
+
+    /// Installs or updates what the person approved, by its hash. Nothing of any
+    /// other content gets near the app.
+    fn install(&self, key: &str, approved: Option<String>, say: Say<'_>) -> Result<GalleryAnswer> {
+        let look = self.reader.look(self.reader.entry(key)?, None, say)?;
+        if look.plan.mods.is_empty() && look.plan.layouts.is_empty() {
+            return Err(refused(
+                "This entry has no mod and no layout that can be installed.",
+            ));
+        }
+        if approved.as_ref() == Some(&look.hash) {
+            self.state.change(|decided| {
+                decided.approved.insert(key.to_owned(), look.hash.clone());
+            })?;
+        }
+        if self.state.read()?.approved.get(key) != Some(&look.hash) {
+            return self.approval(&look);
+        }
+        self.put(&look, say)
+    }
+
+    fn put(&self, look: &Look, say: Say<'_>) -> Result<GalleryAnswer> {
+        let key = &look.entry.key;
+        let decided = self.state.read()?;
+        let before = decided.installed.get(key);
+        let is_stopped = before.is_some_and(|before| before.stopped);
+        let is_loaded = !decided.stopped && !is_stopped;
+        if is_loaded {
+            say("Installing");
+            if let Err(error) = self.write(look) {
+                self.restore(key, before);
+                return Err(error);
+            }
+        }
+        let mut installed = Installed::new(&look.entry, look.hash.clone(), look.others.clone());
+        installed.stopped = is_stopped;
+        let decided = self.state.change(|decided| {
+            decided.installed.insert(key.clone(), installed);
+        })?;
+        self.make_room(&decided, look);
+        let notes = if is_loaded {
+            self.settle(key)
+        } else {
+            vec!["It is installed, but stopped, so nothing of it runs.".to_owned()]
+        };
+        self.done(key, notes)
+    }
+
+    /// Writes the entry into the app home. Code that runs already is ended first,
+    /// so that old and new never run side by side.
+    fn write(&self, look: &Look) -> Result<()> {
+        let write = || {
+            self.home
+                .install(&look.plan, &self.reader.shipped, Docking::Never)
+        };
+        let has_old = self.home.records()?.contains_key(&look.entry.key);
+        if has_old {
+            self.window.hold(write)?;
+        } else {
+            write()?;
+        }
+        Ok(())
+    }
+
+    /// After an update that failed: what was there before, or nothing.
+    fn restore(&self, key: &str, before: Option<&Installed>) {
+        let Some(before) = before else {
+            return;
+        };
+        if let Err(error) = self.put_back(key, before, &|_| {}) {
+            self.log.say(format!("cannot bring back {key}: {error}"));
+            let _ = self.state.change(|decided| {
+                decided.installed.remove(key);
+            });
+        }
+    }
+
+    /// Installs again what was installed, from the same commits.
+    fn put_back(&self, key: &str, installed: &Installed, say: Say<'_>) -> Result<()> {
+        let look = self.look_again(key, installed, say)?;
+        if look.hash != installed.hash {
+            return Err(refused(
+                "Its files would be installed in another way than you approved.",
+            ));
+        }
+        self.write(&look)
+    }
+
+    fn look_again(&self, key: &str, installed: &Installed, say: Say<'_>) -> Result<Look> {
+        self.reader
+            .look(installed.listed(key), Some(&installed.others), say)
+    }
+
+    /// Drops files of commits nobody needs, once they take much room.
+    fn make_room(&self, decided: &Decided, look: &Look) {
+        let installed = decided.installed.values();
+        let kept: BTreeSet<String> = installed
+            .flat_map(|one| one.others.values().chain([&one.commit]))
+            .chain(look.others.values().chain([&look.entry.commit]))
+            .cloned()
+            .collect();
+        if let Err(error) = self.reader.store.prune(&kept) {
+            self.log.say(format!("cannot make room: {error}"));
+        }
+    }
+
+    /// Waits until the app has read the new files, and returns what it says about
+    /// them.
+    fn settle(&self, key: &str) -> Vec<String> {
+        let Ok(Some(record)) = self.record(key) else {
+            return Vec::new();
+        };
+        let is_ready = |state: &State| !matches!(state, State::Changing | State::Down);
+        if !matches!(self.window.wait(WINDOW_TIME, is_ready), State::Ready(_)) {
+            return Vec::new();
+        }
+        let mut notes = Vec::new();
+        let mut has_keys = !record.keys.is_empty();
+        let start = Instant::now();
+        loop {
+            thread::sleep(Duration::from_millis(300));
+            let Ok(shown) = self.window.herdr.shown() else {
+                if start.elapsed() > SETTLE {
+                    return notes;
+                }
+                continue;
+            };
+            let mut errors = shown.errors.iter();
+            if has_keys && errors.any(|error| error.starts_with(KEYS_REFUSED)) {
+                // One key that Herdr cannot read, and no key works at all.
+                has_keys = false;
+                notes.push(match self.home.drop_keys(key) {
+                    Ok(()) => "Herdr refused its keys, so they were left out.".to_owned(),
+                    Err(error) => error.to_string(),
+                });
+            }
+            let mut errors = errors_of(&record, &shown);
+            // An error can be about a file that was not there a moment ago.
+            if errors.is_empty() || start.elapsed() > SETTLE {
+                notes.append(&mut errors);
+                return notes;
+            }
+        }
+    }
+
+    fn record(&self, key: &str) -> Result<Option<Record>> {
+        Ok(self.home.records()?.shift_remove(key))
+    }
+
+    /// The record of an entry that runs, or the reason why it does not.
+    fn loaded(&self, key: &str) -> Result<Record> {
+        if let Some(record) = self.record(key)? {
+            return Ok(record);
+        }
+        let decided = self.state.read()?;
+        Err(match decided.installed.get(key) {
+            None => refused("It is not installed."),
+            Some(_) if decided.stopped => refused("The gallery is stopped. Start it first."),
+            Some(_) => refused("It is stopped. Start it first."),
+        })
+    }
+
+    fn done(&self, key: &str, mut notes: Vec<String>) -> Result<GalleryAnswer> {
+        let now = self.now(self.reader.listing().unwrap_or_default())?;
+        let record = now.records.get(key);
+        let installed = now.decided.installed.get(key);
+        let entry = installed.map(|one| one.listed(key));
+        let entry = now.listing.find(key).cloned().or(entry);
+        if let Some(record) = record {
+            notes.extend(record.notes.iter().cloned());
+        }
+        Ok(GalleryAnswer::Done {
+            item: match entry {
+                Some(entry) => item(&entry, &now),
+                None => GalleryItem {
+                    key: key.to_owned(),
+                    ..GalleryItem::default()
+                },
+            },
+            ways: record.map_or_else(Vec::new, |record| {
+                record.entries.iter().take(32).map(words::way).collect()
+            }),
+            notes: notes.into_iter().take(64).collect(),
+        })
+    }
+
+    fn run(&self, way: &Opener) -> Result<()> {
+        self.window.herdr.run(&way.open, &way.args).map(drop)
+    }
+
+    fn open(&self, key: &str, way: usize) -> Result<GalleryAnswer> {
+        let record = self.loaded(key)?;
+        let opener = record
+            .entries
+            .get(way)
+            .ok_or_else(|| refused("It has no such way to open."))?;
+        self.window.ask();
+        let state = self.window.wait(WINDOW_TIME, |state| {
+            !matches!(state, State::Changing | State::Down)
+        });
+        if let State::GivenUp(why) = state {
+            return Err(Error::Refused(why));
+        }
+        if words::is_command(opener)
+            && let Some(first) = record.entries.first().filter(|first| *first != opener)
+        {
+            self.run(first)?;
+        }
+        self.run(opener)?;
+        // A mod that fails does so on its first picture.
+        thread::sleep(Duration::from_millis(300));
+        let shown = self.window.herdr.shown().unwrap_or_default();
+        self.done(key, errors_of(&record, &shown))
+    }
+
+    /// Leads the window away from the entry.
+    fn leave(&self, record: &Record) -> Result<()> {
+        for _ in 0..MOST_DIALOGS {
+            let shown = self.window.herdr.shown()?;
+            if record.layouts.values().any(|name| *name == shown.layout) {
+                let mut args = Map::new();
+                args.insert("name".to_owned(), "main".into());
+                self.window.herdr.run("layout.switch", &args)?;
+            } else if is_shown(record, &shown) {
+                // Closes the top one, which may belong to someone else above it.
+                self.window.herdr.run("overlay.close", &Map::new())?;
+            } else {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    fn close(&self, key: &str) -> Result<GalleryAnswer> {
+        self.leave(&self.loaded(key)?)?;
+        self.done(key, Vec::new())
+    }
+
+    /// Takes the entry's files out of the app while nothing of it runs.
+    fn take_out(&self, keys: &[String]) -> Result<()> {
+        let mut has_code = false;
+        for key in keys {
+            if let Some(record) = self.record(key)? {
+                has_code |= !record.mods.is_empty();
+                let _ = self.leave(&record);
+            }
+        }
+        let take = || -> Result<()> {
+            for key in keys {
+                self.home.remove(key)?;
+            }
+            Ok(())
+        };
+        if has_code {
+            self.window.hold(take)
+        } else {
+            take()
+        }
+    }
+
+    fn remove(&self, key: &str, say: Say<'_>) -> Result<GalleryAnswer> {
+        let record = self.record(key)?;
+        if record.is_none() && !self.state.read()?.installed.contains_key(key) {
+            return Err(refused("It is not installed."));
+        }
+        say("Removing");
+        self.state.change(|decided| {
+            decided.installed.remove(key);
+            decided.approved.remove(key);
+        })?;
+        self.take_out(&[key.to_owned()])?;
+        let mods = record.iter().flat_map(|record| record.mods.values());
+        let kept: Vec<String> = mods
+            .filter_map(|one| self.home.data(&one.to))
+            .map(|folder| format!("What it saved stays in {}.", folder.display()))
+            .collect();
+        self.done(key, kept)
+    }
+
+    fn stop(&self, key: &str, say: Say<'_>) -> Result<GalleryAnswer> {
+        if !self.state.read()?.installed.contains_key(key) {
+            return Err(refused("It is not installed."));
+        }
+        say("Stopping");
+        self.state.change(|decided| {
+            if let Some(one) = decided.installed.get_mut(key) {
+                one.stopped = true;
+            }
+        })?;
+        self.take_out(&[key.to_owned()])?;
+        self.done(key, Vec::new())
+    }
+
+    fn stop_all(&self, say: Say<'_>) -> Result<GalleryAnswer> {
+        say("Stopping");
+        self.state.change(|decided| decided.stopped = true)?;
+        let keys: Vec<String> = self.home.records()?.into_keys().collect();
+        self.take_out(&keys)?;
+        Ok(GalleryAnswer::All { stopped: true })
+    }
+
+    fn start(&self, key: &str, say: Say<'_>) -> Result<GalleryAnswer> {
+        let decided = self.state.read()?;
+        let installed = decided
+            .installed
+            .get(key)
+            .ok_or_else(|| refused("It is not installed."))?;
+        if self.record(key)?.is_some() {
+            return self.done(key, Vec::new());
+        }
+        let look = self.look_again(key, installed, say)?;
+        if decided.approved.get(key) != Some(&look.hash) {
+            return self.approval(&look);
+        }
+        if !decided.stopped {
+            say("Starting");
+            self.write(&look)?;
+        }
+        // Last, so that it stays stopped if its files cannot be written.
+        self.state.change(|decided| {
+            if let Some(one) = decided.installed.get_mut(key) {
+                one.stopped = false;
+            }
+        })?;
+        let notes = if decided.stopped {
+            vec!["The whole gallery is stopped, so nothing of it runs yet.".to_owned()]
+        } else {
+            self.settle(key)
+        };
+        self.done(key, notes)
+    }
+
+    fn start_all(&self, say: Say<'_>) -> Result<GalleryAnswer> {
+        let decided = self.state.change(|decided| decided.stopped = false)?;
+        for (key, installed) in &decided.installed {
+            let is_waiting = !installed.stopped
+                && decided.approved.get(key) == Some(&installed.hash)
+                && self.record(key)?.is_none();
+            if !is_waiting {
+                continue;
+            }
+            say(&format!("Starting {}", installed.name));
+            if let Err(error) = self.put_back(key, installed, say) {
+                self.log.say(format!("cannot start {key}: {error}"));
+                say(&format!("{} cannot start: {error}", installed.name));
+            }
+        }
+        Ok(GalleryAnswer::All { stopped: false })
+    }
+}
+
+/// What Herdr says about the mods and layouts of an entry.
+fn errors_of(record: &Record, shown: &Shown) -> Vec<String> {
+    let mods = record.mods.values();
+    let mods = mods.map(|one| format!("mod {}:", one.to));
+    let layouts = record.layouts.values();
+    let layouts = layouts.map(|name| format!("layouts/{name}.json was not applied"));
+    let starts: Vec<String> = mods.chain(layouts).collect();
+    let errors = shown.errors.iter();
+    errors
+        .filter(|error| starts.iter().any(|start| error.starts_with(start)))
+        .cloned()
+        .collect()
+}
+
+fn item(entry: &Listed, now: &Now) -> GalleryItem {
+    let installed = now.decided.installed.get(&entry.key);
+    let record = now.records.get(&entry.key);
+    let newest = now.listing.find(&entry.key);
+    GalleryItem {
+        installed: installed.is_some(),
+        open: record.is_some_and(|record| is_shown(record, &now.shown)),
+        stopped: installed.is_some() && record.is_none(),
+        update: installed
+            .zip(newest)
+            .is_some_and(|(one, newest)| one.commit != newest.commit),
+        tried: now
+            .tries
+            .get(&entry.key)
+            .map_or_else(String::new, |one| one.to_string()),
+        ..item_of(entry)
+    }
+}

@@ -1,0 +1,217 @@
+//! Reading an entry: its files at the indexed commit, where it belongs, what its
+//! code would do, and the hash an approval names. Runs and installs nothing.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError, mpsc},
+    thread,
+    time::{Duration, SystemTime},
+};
+
+use yebisu_gallery::{
+    content::content_hash,
+    index::{Cache, Curl, Fetch, Listed, Listing, Local, OFFICIAL},
+    licence::licence,
+    place::{Entry, Index, Plan, Planner, Shipped},
+    scan::{Findings, scan_plan},
+    store::{Checkouts, GITHUB, Store},
+    tools::{Programs, Tool, wanted},
+};
+
+use crate::{Error, Result, places::Places};
+
+/// How long a list waits for a newer index when it has an old one.
+const PATIENCE: Duration = Duration::from_secs(4);
+/// Without any index, for as long as a download may take.
+const LONG_PATIENCE: Duration = Duration::from_secs(320);
+/// Other repositories that one entry may bring along.
+const MOST_OTHERS: usize = 8;
+
+type Read = (Option<SystemTime>, Arc<Listing>);
+
+pub struct Reader {
+    cache: Cache,
+    fetch: &'static (dyn Fetch + Sync),
+    pub store: Store,
+    pub shipped: Shipped,
+    pub programs: Programs,
+    /// The index as it was read last.
+    listing: Mutex<Option<Read>>,
+}
+
+/// An entry that was read.
+pub struct Look {
+    pub entry: Listed,
+    pub plan: Plan,
+    /// Of everything that would be installed.
+    pub hash: String,
+    /// The commits of the other repositories in the plan.
+    pub others: BTreeMap<String, String>,
+    pub root: PathBuf,
+}
+
+/// What it tells beside the plan.
+pub struct Findable {
+    pub findings: Findings,
+    pub tools: Vec<Tool>,
+    pub licence: String,
+}
+
+fn address(variable: &str, usual: &str) -> String {
+    std::env::var(variable)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| usual.to_owned())
+}
+
+impl Reader {
+    /// `YEBISU_GALLERY` and `YEBISU_REPOSITORIES` name folders to use in the place
+    /// of the official index and of GitHub.
+    pub fn new(places: &Places, programs: Programs) -> Result<Self> {
+        let index = address("YEBISU_GALLERY", OFFICIAL);
+        Ok(Self {
+            fetch: if index.starts_with('/') {
+                &Local
+            } else {
+                &Curl
+            },
+            cache: Cache::new(places.index(), &index),
+            store: Store::new(places.store(), &address("YEBISU_REPOSITORIES", GITHUB)),
+            shipped: Shipped::read(&places.defaults())?,
+            programs,
+            listing: Mutex::default(),
+        })
+    }
+
+    /// The index, renewed if that is due and does not take long.
+    pub fn listing(&self) -> Result<Arc<Listing>> {
+        if self.cache.is_due() {
+            let (done, wait) = mpsc::channel();
+            let (cache, fetch) = (self.cache.clone(), self.fetch);
+            thread::spawn(move || {
+                let _ = done.send(cache.renew(fetch, false));
+            });
+            let _ = wait.recv_timeout(if self.cache.is_here() {
+                PATIENCE
+            } else {
+                LONG_PATIENCE
+            });
+        }
+        self.read()
+    }
+
+    /// Asks for a newer index now, whenever the last one came.
+    pub fn renew(&self) -> Result<Arc<Listing>> {
+        self.cache.renew(self.fetch, true)?;
+        self.read()
+    }
+
+    fn read(&self) -> Result<Arc<Listing>> {
+        let mut kept = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        let stamp = self.cache.stamp();
+        if let Some((at, listing)) = &*kept
+            && *at == stamp
+        {
+            return Ok(listing.clone());
+        }
+        let listing = Arc::new(self.cache.read()?);
+        *kept = Some((stamp, listing.clone()));
+        Ok(listing)
+    }
+
+    /// Fetches and plans an entry. `pinned` names the commits of other
+    /// repositories for an entry that is installed; without it the indexed ones
+    /// are taken.
+    pub fn look(
+        &self,
+        entry: Listed,
+        pinned: Option<&BTreeMap<String, String>>,
+        say: &dyn Fn(&str),
+    ) -> Result<Look> {
+        if self.store.get(&entry.commit).is_none() {
+            say(&format!("Fetching {}", entry.repository));
+        }
+        let root = self.store.fetch(&entry.repository, &entry.commit)?;
+        // An installed entry can be read again without the index.
+        let listing = self.read().unwrap_or_default();
+        let mut index = Index::known();
+        listing.complete(&mut index);
+        let mut checkouts = Checkouts::default();
+        let mut others = BTreeMap::new();
+        let mut unknown = BTreeSet::new();
+        let mut plan = loop {
+            let planner = Planner {
+                shipped: &self.shipped,
+                index: &index,
+                shelf: &checkouts,
+            };
+            let plan = planner.plan(Entry {
+                repository: &entry.repository_name(),
+                root: &root,
+                path: &entry.path,
+                kind: entry.kind,
+                layout_files: &entry.layout_files,
+            })?;
+            let missing = plan.fetch.iter().map(|other| other.repository.clone());
+            let missing: BTreeSet<String> = missing
+                .filter(|name| !checkouts.0.contains_key(name) && !unknown.contains(name))
+                .collect();
+            if missing.is_empty() {
+                break plan;
+            }
+            for name in missing {
+                let known = match pinned {
+                    Some(pinned) => pinned
+                        .get(&name)
+                        .map(|commit| (name.as_str(), commit.as_str())),
+                    None => listing.repository(&name),
+                };
+                let Some((repository, commit)) = known.filter(|_| others.len() < MOST_OTHERS)
+                else {
+                    unknown.insert(name);
+                    continue;
+                };
+                say(&format!("Fetching {repository}, which it needs"));
+                let folder = self.store.fetch(repository, commit)?;
+                others.insert(name.clone(), commit.to_owned());
+                checkouts.0.insert(name, folder);
+            }
+        };
+        // Its key tells a mod entry and a layout entry of one folder apart.
+        plan.id.clone_from(&entry.key);
+        let used: BTreeSet<&String> = plan
+            .mods
+            .values()
+            .filter_map(|folder| folder.repository.as_ref())
+            .collect();
+        others.retain(|name, _| used.contains(name));
+        let hash = content_hash(&plan)?;
+        Ok(Look {
+            entry,
+            plan,
+            hash,
+            others,
+            root,
+        })
+    }
+
+    pub fn find(&self, look: &Look) -> Result<Findable> {
+        let folders: Vec<_> = look
+            .plan
+            .mods
+            .values()
+            .map(|folder| folder.folder.as_path())
+            .collect();
+        Ok(Findable {
+            findings: scan_plan(&look.plan)?,
+            tools: wanted(&look.root, &look.plan.base, &folders, &self.programs),
+            licence: licence(&look.root, &look.plan.base),
+        })
+    }
+
+    pub fn entry(&self, key: &str) -> Result<Listed> {
+        let entry = self.listing()?.find(key).cloned();
+        entry.ok_or_else(|| Error::Refused("The gallery has no entry of this name.".to_owned()))
+    }
+}

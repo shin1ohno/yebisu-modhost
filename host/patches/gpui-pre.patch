@@ -1,0 +1,265 @@
+diff --git a/src/elements/div.rs b/src/elements/div.rs
+index d5e19d0..56e7350 100644
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -128,6 +128,7 @@ impl Interactivity {
+         button: MouseButton,
+         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+     ) {
++        self.handles_right |= button == MouseButton::Right;
+         self.mouse_down_listeners
+             .push(Box::new(move |event, phase, hitbox, window, cx| {
+                 if phase == DispatchPhase::Bubble
+@@ -212,6 +213,7 @@ impl Interactivity {
+         button: MouseButton,
+         listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+     ) {
++        self.handles_right |= button == MouseButton::Right;
+         self.mouse_up_listeners
+             .push(Box::new(move |event, phase, hitbox, window, cx| {
+                 if phase == DispatchPhase::Bubble
+@@ -2276,6 +2278,10 @@ pub struct Interactivity {
+     )>,
+     pub(crate) group_drag_over_styles: Vec<(TypeId, GroupStyle)>,
+     pub(crate) mouse_down_listeners: Vec<MouseDownListener>,
++    /// YEBISU: a press or release listener wants the right button.
++    pub(crate) handles_right: bool,
++    /// YEBISU: the `NOTE_MORE_*` bits of the last layout.
++    pub(crate) scroll_room: Cell<u32>,
+     pub(crate) mouse_up_listeners: Vec<MouseUpListener>,
+     pub(crate) mouse_pressure_listeners: Vec<MousePressureListener>,
+     pub(crate) mouse_move_listeners: Vec<MouseMoveListener>,
+@@ -2609,6 +2615,17 @@ impl Interactivity {
+                 scroll_offset.y = scroll_offset.y.clamp(-scroll_max.y, px(0.));
+             }
+ 
++            // YEBISU: how much further a finger can scroll.
++            let (across, down) = (style.overflow.x == Overflow::Scroll, style.overflow.y == Overflow::Scroll);
++            let room = [
++                (down && scroll_offset.y < px(0.), crate::NOTE_MORE_ABOVE),
++                (down && scroll_offset.y > -scroll_max.y, crate::NOTE_MORE_BELOW),
++                (across && scroll_offset.x < px(0.), crate::NOTE_MORE_LEFT),
++                (across && scroll_offset.x > -scroll_max.x, crate::NOTE_MORE_RIGHT),
++            ];
++            let room = room.into_iter().filter(|(more, _)| *more);
++            self.scroll_room.set(room.fold(0, |bits, (_, bit)| bits | bit));
++
+             if let Some(mut scroll_handle_state) = tracked_scroll_handle {
+                 scroll_handle_state.max_offset = scroll_max;
+                 scroll_handle_state.bounds = bounds;
+@@ -2887,6 +2904,27 @@ impl Interactivity {
+         window: &mut Window,
+         cx: &mut App,
+     ) {
++        // YEBISU: tell a remote client where a finger can act.
++        let has_press = !self.mouse_down_listeners.is_empty() || !self.mouse_up_listeners.is_empty();
++        let has_hover = self.hover_listener.is_some()
++            || self.hover_style.is_some()
++            || self.group_hover_style.is_some();
++        let kinds = [
++            (!self.click_listeners.is_empty(), crate::NOTE_CLICK),
++            (has_press, crate::NOTE_PRESS),
++            (!self.aux_click_listeners.is_empty(), crate::NOTE_AUX),
++            (has_hover, crate::NOTE_HOVER),
++            (self.tooltip_builder.is_some(), crate::NOTE_TOOLTIP),
++            (self.drag_listener.is_some(), crate::NOTE_DRAG),
++            (!self.scroll_listeners.is_empty(), crate::NOTE_WHEEL),
++            (self.scroll_offset.is_some(), crate::NOTE_SCROLL),
++            (self.tracked_focus_handle.is_some(), crate::NOTE_FOCUS),
++            (!self.aux_click_listeners.is_empty() || self.handles_right, crate::NOTE_MENU),
++        ];
++        let kinds = kinds.into_iter().filter(|(has, _)| *has);
++        let kinds = kinds.fold(self.scroll_room.get(), |kinds, (_, bit)| kinds | bit);
++        window.note_region(hitbox, kinds);
++
+         let is_focused = self
+             .tracked_focus_handle
+             .as_ref()
+diff --git a/src/platform.rs b/src/platform.rs
+index 698363a..f8af29e 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1409,6 +1409,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     }
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
++    /// YEBISU: whether this window wants [`Self::frame_notes`]. Must not change.
++    fn wants_frame_notes(&self) -> bool {
++        false
++    }
++    /// YEBISU: the notes of the frame that the next [`Self::draw`] shows, and
++    /// the key contexts around what has the keyboard.
++    fn frame_notes(&self, _notes: &[crate::FrameNote], _focus: &[crate::KeyContext]) {}
+     fn draw(&self, scene: &Scene);
+     fn schedule_frame(&self) {}
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+diff --git a/src/text_system/line.rs b/src/text_system/line.rs
+index 1a27d0e..c21c5d3 100644
+--- a/src/text_system/line.rs
++++ b/src/text_system/line.rs
+@@ -161,6 +161,13 @@ impl ShapedLine {
+             &mut Window,
+         ),
+     ) -> Result<()> {
++        // YEBISU: what is written here.
++        let shift = align_width.map_or(crate::px(0.), |width| match align {
++            TextAlign::Left => crate::px(0.),
++            TextAlign::Center => (width - self.layout.width) / 2.,
++            TextAlign::Right => width - self.layout.width,
++        });
++        window.note_text(Bounds::new(point(origin.x + shift, origin.y), size(self.layout.width, line_height)), &self.text);
+         paint_line(
+             origin,
+             &self.layout,
+@@ -494,6 +501,8 @@ impl WrappedLine {
+             Some(bounds) => Some(bounds.size.width),
+             None => self.layout.wrap_width,
+         };
++        // YEBISU: what is written here.
++        window.note_text(Bounds::new(origin, self.layout.size(line_height)), &self.text);
+ 
+         paint_line(
+             origin,
+diff --git a/src/window.rs b/src/window.rs
+index aa0198c..75be2bf 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1052,7 +1052,56 @@ pub(crate) struct DeferredDraw {
+     accessed_entities: FxHashSet<EntityId>,
+ }
+ 
++/// YEBISU: what a remote client may know about a frame beside its picture: where a finger can act,
++/// and what is written where. In paint order, so a later note covers an earlier one.
++#[derive(Clone, Debug)]
++pub enum FrameNote {
++    /// An element with pointer listeners; `kinds` is a set of the `NOTE_*` bits.
++    Region {
++        /// Where the element reacts, already clipped.
++        bounds: Bounds<Pixels>,
++        /// The `NOTE_*` bits.
++        kinds: u32,
++    },
++    /// A painted line of text.
++    Text {
++        /// Where the line is, already clipped.
++        bounds: Bounds<Pixels>,
++        /// The line.
++        text: SharedString,
++    },
++}
++/// YEBISU: a click handler.
++pub const NOTE_CLICK: u32 = 1;
++/// YEBISU: a raw press or release handler.
++pub const NOTE_PRESS: u32 = 2;
++/// YEBISU: a handler for another button than the left one.
++pub const NOTE_AUX: u32 = 4;
++/// YEBISU: something appears or happens on hover.
++pub const NOTE_HOVER: u32 = 8;
++/// YEBISU: a tooltip.
++pub const NOTE_TOOLTIP: u32 = 16;
++/// YEBISU: can be dragged.
++pub const NOTE_DRAG: u32 = 32;
++/// YEBISU: handles scrolling itself.
++pub const NOTE_WHEEL: u32 = 64;
++/// YEBISU: a scroll container.
++pub const NOTE_SCROLL: u32 = 128;
++/// YEBISU: takes the keyboard when pressed.
++pub const NOTE_FOCUS: u32 = 256;
++/// YEBISU: a scroll container with content above what it shows.
++pub const NOTE_MORE_ABOVE: u32 = 512;
++/// YEBISU: a scroll container with content below what it shows.
++pub const NOTE_MORE_BELOW: u32 = 1024;
++/// YEBISU: a scroll container with content left of what it shows.
++pub const NOTE_MORE_LEFT: u32 = 2048;
++/// YEBISU: a scroll container with content right of what it shows.
++pub const NOTE_MORE_RIGHT: u32 = 4096;
++/// YEBISU: a handler for the right button.
++pub const NOTE_MENU: u32 = 8192;
++
+ pub(crate) struct Frame {
++    pub(crate) notes: Vec<FrameNote>,
+     pub(crate) focus: Option<FocusId>,
+     pub(crate) window_active: bool,
+     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
+@@ -1091,6 +1140,7 @@ pub(crate) struct PrepaintStateIndex {
+ #[derive(Clone, Default)]
+ pub(crate) struct PaintIndex {
+     scene_index: usize,
++    notes_index: usize,
+     #[cfg(any(test, feature = "test-support"))]
+     debug_bounds_index: usize,
+     mouse_listeners_index: usize,
+@@ -1111,6 +1161,7 @@ impl Frame {
+ 
+     pub(crate) fn new(dispatch_tree: DispatchTree) -> Self {
+         Frame {
++            notes: Vec::new(),
+             focus: None,
+             window_active: false,
+             element_states: FxHashMap::default(),
+@@ -1141,6 +1192,7 @@ impl Frame {
+     }
+ 
+     pub(crate) fn clear(&mut self) {
++        self.notes.clear();
+         self.element_states.clear();
+         self.accessed_element_states.clear();
+         self.mouse_listeners.clear();
+@@ -4157,6 +4209,10 @@ impl Window {
+         let _foreground_turn = profiler::journal::foreground_turn();
+         #[cfg(feature = "profiler")]
+         let present_start = Instant::now();
++        if self.platform_window.wants_frame_notes() {
++            self.platform_window
++                .frame_notes(&self.rendered_frame.notes, &self.context_stack());
++        }
+         self.platform_window.draw(&self.rendered_frame.scene);
+         #[cfg(feature = "profiler")]
+         self.window_profiler.record_present(
+@@ -4612,6 +4668,7 @@ impl Window {
+     pub(crate) fn paint_index(&self) -> PaintIndex {
+         PaintIndex {
+             scene_index: self.next_frame.scene.len(),
++            notes_index: self.next_frame.notes.len(),
+             #[cfg(any(test, feature = "test-support"))]
+             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
+             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
+@@ -4633,6 +4690,11 @@ impl Window {
+             self.next_frame
+                 .record_debug_bounds(selector.clone(), *bounds);
+         }
++        self.next_frame.notes.extend(
++            self.rendered_frame.notes[range.start.notes_index..range.end.notes_index]
++                .iter()
++                .cloned(),
++        );
+         self.next_frame.cursor_styles.extend(
+             self.rendered_frame.cursor_styles
+                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
+@@ -4694,6 +4756,26 @@ impl Window {
+         }
+     }
+ 
++    /// YEBISU: records where an element reacts to a pointer. Paint phase only.
++    pub(crate) fn note_region(&mut self, hitbox: &Hitbox, kinds: u32) {
++        if kinds != 0 && self.platform_window.wants_frame_notes() {
++            let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
++            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
++                self.next_frame.notes.push(FrameNote::Region { bounds, kinds });
++            }
++        }
++    }
++
++    /// YEBISU: records a painted line of text. Paint phase only.
++    pub(crate) fn note_text(&mut self, bounds: Bounds<Pixels>, text: &SharedString) {
++        if !text.is_empty() && self.platform_window.wants_frame_notes() {
++            let bounds = bounds.intersect(&self.content_mask().bounds);
++            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
++                self.next_frame.notes.push(FrameNote::Text { bounds, text: text.clone() });
++            }
++        }
++    }
++
+     /// Updates the cursor style at the platform level. This method should only be called
+     /// during the paint phase of element drawing.
+     pub fn set_cursor_style(&mut self, style: CursorStyle, hitbox: &Hitbox) {

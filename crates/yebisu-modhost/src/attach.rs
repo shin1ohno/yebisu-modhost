@@ -3,9 +3,9 @@
 //! stdout, framed as the wire crate describes (`[channel][kind][len]`, JSON
 //! control on channel 0, publication bytes on data channels).
 //!
-//! Stage: the design's attach relays stdio to the resident `serve` over a
-//! local socket. Until serve exists, attach hosts the copy in its own process;
-//! the frames on stdio are the same.
+//! Stage: this protocol's attach hosts the copy in its own process. Protocol 2
+//! is another one, for Herdr's whole windows; it relays stdio to the resident
+//! `serve` of the crate yebisu-serve and never comes here.
 //!
 //! The order is the wire's: Hello in, HelloAck out, and only then the mod
 //! loads, so its `init` already reaches the renderer. Each changed frame goes

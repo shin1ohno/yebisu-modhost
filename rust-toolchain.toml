@@ -1,0 +1,5 @@
+# As in yebisu, whose wire crate needs it, and in host/.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
