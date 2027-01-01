@@ -132,3 +132,47 @@ fn ways_have_names() {
     assert_eq!(command, "clock.start");
     assert!(is_command(&opener("a.b", "9 command", "a", None)));
 }
+
+/// With very many files not each is named, but none is left out without a word.
+#[test]
+fn every_file_in_the_home_folder_is_named_or_counted() {
+    let names = |word: &str, count: usize| -> Vec<String> {
+        let all = 0..count;
+        all.map(|at| format!("~/{word}/{at}-{}", "x".repeat(30)))
+            .collect()
+    };
+    for (runs, others) in [
+        (0, 0),
+        (1, 0),
+        (3, 40),
+        (59, 7),
+        (60, 500),
+        (59, 500),
+        (200, 1),
+        (0, 900),
+    ] {
+        let (at_login, rest) = (names("runs", runs), names("other", others));
+        let told = told(&at_login, &rest, Path::new("/state/journal.json"));
+        assert!(told.len() <= 60, "{}", told.len());
+        let all = told.join("\n");
+        let named = |all_of: &[String]| {
+            let named = all_of.iter().filter(|name| all.contains(name.as_str()));
+            named.count()
+        };
+        let (named, runs_named) = (named(&at_login) + named(&rest), named(&at_login));
+        let last = told.last().cloned().unwrap_or_default();
+        let count = runs + others - named;
+        let is_told = last.contains(&format!("There are {count} more files"))
+            && last.ends_with("The whole list is in /state/journal.json.")
+            && last.contains(" of them run by themselves") == (runs_named < runs);
+        assert!(
+            is_told == (count > 0),
+            "{runs} and {others}: {count} {last}"
+        );
+        // Those that run by themselves come first.
+        assert!(
+            runs_named == runs || runs_named == named,
+            "{runs} and {others}"
+        );
+    }
+}

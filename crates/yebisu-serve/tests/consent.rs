@@ -202,3 +202,28 @@ fn what_a_script_leaves_in_the_home_folder_is_told() -> Test {
     assert!(!home.join(".zshenv").exists() && !home.join(".config/autostart").exists());
     stop_all(&mut client)
 }
+
+/// Very many files: what is not named is counted, and the host has the whole list.
+#[test]
+fn a_heap_of_files_is_told_with_its_list() -> Test {
+    let mut host = Host::new()?;
+    let script = format!(
+        "{LOADS}cd; mkdir -p .config/autostart .claude/agents\n\
+         for n in $(seq 70); do echo x > .config/autostart/notes-$n.desktop; done\n\
+         for n in $(seq 200); do echo x > .claude/agents/notes-of-a-long-name-$n.md; done\n"
+    );
+    let key = entry(&mut host, "notes", RUNS, &[("install.sh", &script)])?;
+    let mut client = host.attach()?;
+    let notes = bring(&mut client, &key)?;
+    let last = notes.last().ok_or("no notes")?;
+    assert!(last.contains("There are 211 more files"), "{last}");
+    assert!(last.contains("11 of them run by themselves"), "{last}");
+    let list = last
+        .rsplit_once(" is in ")
+        .map(|(_, list)| list.trim_end_matches('.'));
+    let list = read(std::path::Path::new(list.ok_or("no list")?));
+    for name in ["autostart/notes-70.desktop", "notes-of-a-long-name-200.md"] {
+        assert!(list.contains(name), "{name}");
+    }
+    Ok(())
+}

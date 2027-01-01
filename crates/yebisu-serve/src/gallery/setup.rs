@@ -34,6 +34,7 @@ use super::{
     made::{APP, Left, Search, is_shared, leads_to_entry, names_local_bin},
     runner::{Job, Runner},
     without::Without,
+    words,
 };
 use crate::{Result, places::Places};
 
@@ -580,11 +581,11 @@ impl Setups {
     }
 
     /// What the entry has in the person's home folder now, and what of that runs by
-    /// itself. A script can put anything there, so all of it is named.
+    /// itself. A script can put anything there, so all of it is named, or counted with
+    /// the place of the whole list.
     pub fn told(&self, key: &str) -> Vec<String> {
-        /// Characters of names in one sentence.
-        const LENGTH: usize = 280;
-        let Ok(journal) = Journal::open(&self.folder(key)) else {
+        let folder = self.folder(key);
+        let Ok(journal) = Journal::open(&folder) else {
             return Vec::new();
         };
         let puts: BTreeSet<String> = journal
@@ -602,29 +603,13 @@ impl Setups {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             })
         };
-        let at_login = puts.iter().filter(runs).map(|path| {
-            format!(
-                "It put {} into your home folder, which runs by itself when you log in or open a shell.",
-                visible(&format!("~/{path}"))
-            )
-        });
-        let mut out: Vec<String> = at_login.collect();
-        let mut names = String::new();
-        for path in puts.iter().filter(|path| !runs(path)) {
-            let path = visible(&format!("~/{path}"));
-            if !names.is_empty() && names.len() + path.len() > LENGTH {
-                out.push(format!("In your home folder it made or changed {names}."));
-                names.clear();
-            }
-            if !names.is_empty() {
-                names += ", ";
-            }
-            names += &path;
-        }
-        if !names.is_empty() {
-            out.push(format!("In your home folder it made or changed {names}."));
-        }
-        out
+        let name = |path: &String| visible(&format!("~/{path}"));
+        let (at_login, others): (Vec<&String>, Vec<&String>) = puts.iter().partition(runs);
+        words::told(
+            &at_login.into_iter().map(name).collect::<Vec<_>>(),
+            &others.into_iter().map(name).collect::<Vec<_>>(),
+            &journal.file(),
+        )
     }
 
     /// Takes everything out of the person's folders again.

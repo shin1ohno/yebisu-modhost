@@ -1,7 +1,7 @@
 //! The host's sentences about an entry. Everything taken from the entry is
 //! shortened and without control characters; the client shows it as plain text.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use yebisu_gallery::{install::Opener, shorten, tools::Tool};
 use yebisu_scene_wire::{
@@ -139,6 +139,53 @@ fn missing(tool: &Tool) -> String {
 
 fn rows(all: impl IntoIterator<Item = String>) -> Vec<String> {
     most_notes(all.into_iter().map(|row| shorten(&row, 400)).collect())
+}
+
+/// What an entry has in the person's home folder, those first that run by themselves.
+/// `list` is the file that has all of them.
+pub fn told(at_login: &[String], others: &[String], list: &Path) -> Vec<String> {
+    /// Characters of names in one sentence.
+    const LENGTH: usize = 280;
+    /// A message has room for these, and for what else there is to say.
+    const MOST_TOLD: usize = 60;
+    let first = at_login.iter().take(MOST_TOLD - 1).map(|name| {
+        format!(
+            "It put {name} into your home folder, which runs by itself when you log in or open a shell."
+        )
+    });
+    let mut out: Vec<String> = first.collect();
+    let is_over = at_login.len() > out.len();
+    let left_at_login = at_login.len() - out.len();
+    let mut rest = others;
+    while !rest.is_empty() && !is_over && out.len() < MOST_TOLD {
+        let mut length = 0;
+        let more = rest.iter().take_while(|name| {
+            let is_first = length == 0;
+            length += name.len() + 2;
+            is_first || length <= LENGTH
+        });
+        let (now, later) = rest.split_at(more.count());
+        if !later.is_empty() && out.len() + 1 == MOST_TOLD {
+            break;
+        }
+        out.push(format!(
+            "In your home folder it made or changed {}.",
+            now.join(", ")
+        ));
+        rest = later;
+    }
+    let count = left_at_login + rest.len();
+    if count > 0 {
+        let runs = match left_at_login {
+            0 => String::new(),
+            runs => format!(" {runs} of them run by themselves when you log in or open a shell."),
+        };
+        out.push(format!(
+            "There are {count} more files of it in your home folder.{runs} The whole list is in {}.",
+            list.display()
+        ));
+    }
+    out
 }
 
 /// What is left out is told.

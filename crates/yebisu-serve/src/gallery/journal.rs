@@ -182,6 +182,11 @@ impl Journal {
         &self.folder
     }
 
+    /// Where it is written down.
+    pub fn file(&self) -> PathBuf {
+        self.folder.join(FILE)
+    }
+
     /// Those of the other entries.
     pub(super) fn others(&self) -> Vec<Self> {
         let all = self.folder.parent().map(fs::read_dir);
