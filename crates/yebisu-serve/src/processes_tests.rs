@@ -12,8 +12,12 @@ fn process(id: i32, parent: i32) -> Process {
         id,
         parent,
         started: "x".to_owned(),
+        session: id,
+        file: PathBuf::new(),
         is_core: false,
+        terminal: None,
         is_marked: false,
+        is_open: true,
     }
 }
 
@@ -84,6 +88,25 @@ fn a_line_of_ps_is_read() -> Result<(), &'static str> {
     let zombie = "812 1 Z Fri Dec 25 09:30:00 2026 (sleep)";
     assert_eq!(read_line(zombie), None);
     assert!(is_core("/opt/hc") && !is_core("/opt/hcx"));
+    Ok(())
+}
+
+/// A shell that is called like the core would outlive everything.
+#[test]
+fn a_name_alone_makes_no_core() -> Result<(), Box<dyn Error>> {
+    let root = tempfile::tempdir()?;
+    let (fake, real) = (root.path().join("hc"), root.path().join("herdr-core"));
+    std::fs::write(&fake, "a shell")?;
+    std::fs::write(&real, "a program with HC_TERMINAL_ID in it")?;
+    let of = |file: &Path| Process {
+        file: file.to_owned(),
+        is_core: true,
+        ..process(1, 1)
+    };
+    // One that cannot be read may be the core.
+    let mut all = [of(&fake), of(&real), of(Path::new("/nowhere/hc"))];
+    sure(all.iter_mut());
+    assert_eq!(all.map(|one| one.is_core), [false, true, true]);
     Ok(())
 }
 

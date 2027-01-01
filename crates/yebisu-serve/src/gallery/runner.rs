@@ -20,7 +20,10 @@ use rustix::{
 };
 use yebisu_gallery::shorten;
 
-use crate::Result;
+use crate::{
+    Result,
+    processes::{self, Process},
+};
 
 const LOOK: Duration = Duration::from_millis(50);
 /// How often the person hears what a step says.
@@ -29,6 +32,8 @@ const TELL: Duration = Duration::from_secs(5);
 const MOST_LOG: u64 = 50 << 20;
 /// What has to stay free on the disk.
 const MOST_FULL: u64 = 1 << 30;
+/// How long whoever ends a step waits until nothing of it runs.
+const END_TIME: Duration = Duration::from_secs(10);
 /// The end of what a failed step said.
 const SAID_LINES: usize = 15;
 
@@ -76,7 +81,9 @@ const KEPT: [(&str, &str); 10] = [
 ];
 
 /// Programs that give the rights of an administrator.
-const ADMINISTRATORS: [&str; 4] = ["doas", "pkexec", "sudo", "sudoedit"];
+const ADMINISTRATORS: [&str; 7] = [
+    "doas", "pkexec", "run0", "su", "sudo", "sudoedit", "sudo-rs",
+];
 
 /// The step that runs now.
 struct Running {
@@ -130,6 +137,24 @@ impl Runner {
         {
             running.is_ended = true;
         }
+    }
+
+    /// Ends the steps of this entry, or of all, and decides that no others begin. One
+    /// that begins in this moment either sees the decision or is ended after it. When
+    /// this returns, nothing of them runs, unless that takes very long.
+    pub fn end_around<T>(&self, key: Option<&str>, decide: impl FnOnce() -> T) -> T {
+        self.end(key);
+        let decided = decide();
+        self.end(key);
+        let start = Instant::now();
+        let is_running = || {
+            let running = self.running();
+            running.as_ref().is_some_and(|running| running.is_ended)
+        };
+        while is_running() && start.elapsed() < END_TIME {
+            thread::sleep(LOOK / 5);
+        }
+        decided
     }
 
     /// Takes note whose steps run from now on, until [`rest`](Self::rest).
@@ -203,7 +228,7 @@ impl Runner {
             #[cfg(target_os = "linux")]
             Some(keeper) => {
                 let mut command = Command::new(keeper);
-                command.arg(crate::keeper::COMMAND).arg("bash");
+                command.arg(crate::keeper::STEP).arg("bash");
                 command
             }
             _ => Command::new("bash"),
@@ -234,6 +259,14 @@ impl Runner {
         let _ = log.write_all(head.as_bytes());
         let start = log.metadata().map_or(0, |about| about.len());
         let mut child = self.spawn(job, &log).map_err(|error| failed(&error))?;
+        let id = i32::try_from(child.id()).unwrap_or_default();
+        // Without a keeper what leaves the group is only known while its parent runs.
+        let mut below = Vec::new();
+        let look = |below: &mut Vec<Process>| {
+            if self.keeper.is_none() {
+                below.extend(processes::all_below(id));
+            }
+        };
         let begun = Instant::now();
         let mut told = begun;
         let ended = loop {
@@ -252,6 +285,7 @@ impl Runner {
             }
             if told.elapsed() > TELL {
                 told = Instant::now();
+                look(&mut below);
                 if let Some(line) = last_lines(job.log, start, 1).pop() {
                     say(&shorten(&line, 200));
                 }
@@ -266,11 +300,19 @@ impl Runner {
             thread::sleep(LOOK);
         };
         if matches!(child.try_wait(), Ok(None)) {
+            look(&mut below);
             self.kill(&mut child);
+        }
+        if self.keeper.is_none() {
+            end_group(id);
+            processes::end(&below);
         }
         ended.map_err(|why: String| {
             let said = last_lines(job.log, start, SAID_LINES).join("\n");
-            if said.is_empty() {
+            if said.contains("snap-confine") {
+                // Its programs are started with more rights than a step can get.
+                format!("{why} Programs from snap cannot run here. It said at last:\n{said}")
+            } else if said.is_empty() {
                 why
             } else {
                 format!("{why} It said at last:\n{said}")
@@ -300,6 +342,17 @@ impl Runner {
         }
         let _ = kill_process_group(id, Signal::KILL);
         let _ = child.wait();
+    }
+}
+
+/// What a step that is over left in its group.
+fn end_group(id: i32) {
+    let Some(id) = Pid::from_raw(id).filter(|_| id > 1) else {
+        return;
+    };
+    if kill_process_group(id, Signal::TERM).is_ok() {
+        thread::sleep(LOOK * 4);
+        let _ = kill_process_group(id, Signal::KILL);
     }
 }
 

@@ -22,7 +22,7 @@ unwrap_used = "deny"
 [dependencies]
 # keep-sorted start
 base64 = "0.23"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "thread"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

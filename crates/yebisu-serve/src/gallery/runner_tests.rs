@@ -102,3 +102,41 @@ fn whoever_stops_the_entry_ends_its_step() -> Test {
     assert!(start.elapsed() < Duration::from_secs(20));
     Ok(())
 }
+
+/// The step begins after it was looked for and before the decision is written down.
+#[test]
+fn a_step_that_begins_while_it_is_decided_is_ended() {
+    let runner = Runner::new(PathBuf::new(), OsString::new(), None);
+    thread::scope(|scope| {
+        runner.end_around(None, || {
+            runner.begin("mods:me/x/");
+            let runner = &runner;
+            scope.spawn(move || {
+                let start = Instant::now();
+                while !runner.is_ended() && start.elapsed() < Duration::from_secs(5) {
+                    thread::sleep(LOOK);
+                }
+                assert!(runner.is_ended(), "it went on");
+                runner.rest();
+            });
+        });
+        // Nothing of it runs when the answer goes out.
+        assert!(runner.running().is_none());
+    });
+}
+
+/// Without a keeper, as on macOS, a step that ends well takes the rest with it too.
+#[test]
+fn a_step_leaves_no_program_behind() -> Test {
+    let world = World::new()?;
+    let file = world.root.path().join("ticks");
+    let script = format!(
+        "(while sleep 0.05; do echo x >> {}; done) & sleep 0.3",
+        file.display()
+    );
+    world.run(&script, 20).map_err(|why| why.clone())?;
+    let then = fs::read_to_string(&file)?;
+    thread::sleep(Duration::from_millis(400));
+    assert!(!then.is_empty() && fs::read_to_string(&file)? == then);
+    Ok(())
+}

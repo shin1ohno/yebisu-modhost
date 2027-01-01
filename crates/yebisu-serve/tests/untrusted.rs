@@ -227,7 +227,11 @@ fn a_stopped_gallery_runs_nothing_but_herdrs_own() -> Test {
 fn what_a_mod_detached_ends_with_the_gallery() -> Test {
     let mut host = Host::new()?;
     let (ticks, core) = (host.path("ticks"), host.path("hc"));
+    // The core's program has the name of the variable that it sets in its terminals.
     fs::copy("/bin/sh", &core)?;
+    let mut program = fs::OpenOptions::new().append(true).open(&core)?;
+    std::io::Write::write_all(&mut program, b"HC_TERMINAL_ID")?;
+    drop(program);
     let start = format!(
         "setsid env -i /bin/sh -c 'while :; do echo x >> {0}; sleep 0.1; done' > /dev/null 2>&1 &
 {1} -c 'while :; do echo x >> {0}-core; sleep 0.1; done' > /dev/null 2>&1 &

@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod client;
+pub mod steps;
 pub mod window;
 
 use std::{

@@ -56,7 +56,7 @@ pub fn knows(args: &[String]) -> bool {
     match words.as_slice() {
         ["attach", "--proto", "1", ..] => false,
         #[cfg(target_os = "linux")]
-        [keeper::COMMAND, ..] => true,
+        [keeper::COMMAND | keeper::STEP, ..] => true,
         [first, ..] => [
             "attach",
             "help",
@@ -107,6 +107,8 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         [keeper::COMMAND, program, args @ ..] => std::process::exit(keeper::keep(program, args)?),
+        #[cfg(target_os = "linux")]
+        [keeper::STEP, program, args @ ..] => std::process::exit(keeper::step(program, args)?),
         ["help"] => print(&format!("{USAGE}\n")),
         _ => Err(usage("unknown command")),
     }
