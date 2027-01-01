@@ -172,7 +172,7 @@ def look_and_stop(serve_socket):
     """A terminal has to outlive the window and to be there again after it."""
     serve = status()["process"]
     window = window_id(serve)
-    run(PARTS / "yebisu-window", "do", "space.new", "--name", "smoke", "--folder", HOME, "--argv", '["sleep", "4711"]',
+    run(PARTS / "window/herdr-app", "do", "space.new", "--name", "smoke", "--folder", HOME, "--argv", '["sleep", "4711"]',
         env=environment(HERDR_APP_HOME=str(APP)))
     probe(serve_socket, "wait smoke", "screen")
     ours = [line.split(None, 1) for line in run("ps", "-A", "-ww", "-o", "pid=,args=").splitlines()]
