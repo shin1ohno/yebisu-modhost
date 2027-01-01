@@ -45,6 +45,9 @@ const PATIENCE: Duration = Duration::from_millis(500);
 /// How long it ends only what becomes its child.
 const BURST: Duration = Duration::from_millis(300);
 
+/// So many of these have to find nothing before nothing is left.
+const LOOKS: usize = 40;
+
 /// What of these is to be ended?
 enum Look {
     Everything,
@@ -166,7 +169,14 @@ fn end_all(left: &mut dyn FnMut(Look) -> Vec<Process>) {
             }
         }
         if held.is_empty() {
-            return;
+            // One that is between two of its lives is in no single look.
+            let is_left = (0..LOOKS).any(|_| {
+                thread::sleep(Duration::from_micros(50));
+                !left(Look::Children(processes::children())).is_empty()
+            });
+            if !is_left {
+                return;
+            }
         }
         processes::tell(&held, Signal::KILL, PATIENCE);
     }
