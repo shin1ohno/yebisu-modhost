@@ -311,7 +311,8 @@ impl Setups {
                     shown.file = visible(&to.shown());
                     let both = self.source(look, from).zip(self.target(to));
                     if both.is_some_and(|(from, to)| !is_in && has_names_of(&person, &to, &from)) {
-                        shown.why += " What is there by the same names stays as it is.";
+                        let words = "What is there by the same names stays as it is.";
+                        shown.why = format!("{words} {}", shown.why);
                     }
                 }
                 Work::Setting(setting) => {
@@ -383,21 +384,24 @@ fn has_names_of(person: &Without, to: &Path, from: &Path) -> bool {
     names.any(|one| person.is_there(&to.join(one.file_name())))
 }
 
-/// Says what becomes of the one of the version that is installed.
+/// Says what becomes of the one of the version that is installed. That stands before the
+/// words of the entry, which can end in the middle of a command.
 fn renew(before: Before, change: &mut String, why: &mut String) {
-    match before {
-        Before::Nothing => {}
-        Before::Same => *why += " The version that is installed has the same there.",
+    const OTHER: &str =
+        "The version that is installed has another one there, which this one replaces.";
+    let words = match before {
+        Before::Nothing => return,
+        Before::Same => "The version that is installed has the same there.".to_owned(),
         Before::Other(text) if change.len() + text.len() <= MOST_SHOWN => {
-            *why += " It takes the place of another one, of the version that is installed.";
             if !change.is_empty() {
-                *change += "\n The one of the version that is installed becomes this one:\n";
+                *change += "\n From the version that is installed to this one:\n";
             }
             *change += &text;
+            OTHER.to_owned()
         }
         Before::Other(_) | Before::Unshown => {
-            *why += " It takes the place of another one, of the version that is installed. How \
-                     they differ cannot be shown here.";
+            format!("{OTHER} How they differ cannot be shown here.")
         }
-    }
+    };
+    *why = format!("{words} {why}");
 }

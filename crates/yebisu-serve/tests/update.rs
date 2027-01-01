@@ -134,6 +134,43 @@ fn an_update_shows_what_is_another_and_needs_one_yes() -> Test {
     Ok(())
 }
 
+/// Only the mod is another one, and a program that is too long to be compared.
+#[test]
+fn an_update_says_what_stays_and_what_cannot_be_shown() -> Test {
+    let mut host = Host::new()?;
+    let recipe = "```sh\ncp tool.sh ~/.local/bin/deploy\ncp long.sh ~/.local/bin/long\n```\n";
+    let publish = |host: &mut Host, word: &str| {
+        let long = format!("echo {word}\n").repeat(4000);
+        let files = [
+            ("tool.sh", "echo tool\n"),
+            ("long.sh", long.as_str()),
+            ("mods/notes/more.js", word),
+        ];
+        entry(host, "notes", recipe, &files)
+    };
+    let key = publish(&mut host, "first")?;
+    let mut client = host.attach()?;
+    bring(&mut client, &key)?;
+    publish(&mut host, "second")?;
+    host.forget_index()?;
+    item(&mut client, &key)?;
+    let card = install(&mut client, &key)?;
+    for (file, words) in [
+        ("~/.local/bin/deploy", "installed has the same there"),
+        ("~/.local/bin/long", "How they differ cannot be shown here"),
+    ] {
+        let step = step(&card.facts, file)?;
+        assert_eq!(step.state, GalleryStepState::Waiting);
+        assert!(
+            step.why.contains(words) && step.difference.is_empty(),
+            "{step:?}"
+        );
+    }
+    approve(&mut client, &key, &card)?;
+    assert!(read(&host.path("home/.local/bin/long")).starts_with("echo second\n"));
+    Ok(())
+}
+
 /// What the person made of a file is theirs, and an update asks for it with that.
 #[test]
 fn an_update_asks_for_what_the_person_changed_meanwhile() -> Test {
