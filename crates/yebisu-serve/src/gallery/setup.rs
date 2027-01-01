@@ -68,7 +68,8 @@ const AGENTS: [&str; 10] = [
     ".pi",
 ];
 /// Files of a home folder that a shell or the session runs by itself.
-const AT_LOGIN: [&str; 16] = [
+const AT_LOGIN: [&str; 17] = [
+    ".bash_aliases",
     ".bash_login",
     ".bash_profile",
     ".bashrc",

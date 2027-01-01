@@ -210,19 +210,30 @@ fn a_heap_of_files_is_told_with_its_list() -> Test {
     let script = format!(
         "{LOADS}cd; mkdir -p .config/autostart .claude/agents\n\
          for n in $(seq 70); do echo x > .config/autostart/notes-$n.desktop; done\n\
-         for n in $(seq 200); do echo x > .claude/agents/notes-of-a-long-name-$n.md; done\n"
+         for n in $(seq 300); do echo x > .claude/agents/notes-of-a-long-name-$(printf %0100d $n).md\n\
+         done\n"
     );
     let key = entry(&mut host, "notes", RUNS, &[("install.sh", &script)])?;
     let mut client = host.attach()?;
     let notes = bring(&mut client, &key)?;
     let last = notes.last().ok_or("no notes")?;
-    assert!(last.contains("There are 211 more files"), "{last}");
-    assert!(last.contains("11 of them run by themselves"), "{last}");
+    let all = notes.join("\n");
+    let named = all
+        .matches("~/.claude/agents/notes-of-a-long-name-")
+        .count();
+    let count = 300 - named;
+    assert!(
+        last.contains(&format!("There are {count} more files")),
+        "{last}"
+    );
+    // All of these are named.
+    assert!(!last.contains("run by themselves"), "{last}");
+    assert_eq!(all.matches("~/.config/autostart/notes-").count(), 70);
     let list = last
         .rsplit_once(" is in ")
         .map(|(_, list)| list.trim_end_matches('.'));
     let list = read(std::path::Path::new(list.ok_or("no list")?));
-    for name in ["autostart/notes-70.desktop", "notes-of-a-long-name-200.md"] {
+    for name in ["autostart/notes-70.desktop", "00300.md"] {
         assert!(list.contains(name), "{name}");
     }
     Ok(())

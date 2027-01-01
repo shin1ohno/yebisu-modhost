@@ -145,10 +145,11 @@ fn every_file_in_the_home_folder_is_named_or_counted() {
         (0, 0),
         (1, 0),
         (3, 40),
-        (59, 7),
-        (60, 500),
+        (20, 7),
+        (21, 500),
         (59, 500),
-        (200, 1),
+        (400, 1),
+        (900, 3),
         (0, 900),
     ] {
         let (at_login, rest) = (names("runs", runs), names("other", others));
