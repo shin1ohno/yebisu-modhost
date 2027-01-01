@@ -16,6 +16,8 @@ mod gallery;
 mod herdr;
 mod house;
 mod isolation;
+#[cfg(target_os = "linux")]
+mod keeper;
 mod log;
 mod picture;
 mod places;

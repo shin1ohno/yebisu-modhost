@@ -177,10 +177,7 @@ fn reason(complaint: &str) -> String {
 }
 
 /// Reads everything, so that the program never waits, and keeps the start.
-fn reader(
-    from: impl Read + Send + 'static,
-    lines: Arc<AtomicUsize>,
-) -> thread::JoinHandle<String> {
+fn reader(from: impl Read + Send + 'static, lines: Arc<AtomicUsize>) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut from = from;
         let mut start = Vec::new();

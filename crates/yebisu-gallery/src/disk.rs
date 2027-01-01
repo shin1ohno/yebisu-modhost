@@ -99,7 +99,11 @@ pub fn is_same(one: &Path, other: &Path) -> Result<bool> {
                 }
             }
             // No file has this length.
-            let length = if about.is_file() { about.len() } else { u64::MAX };
+            let length = if about.is_file() {
+                about.len()
+            } else {
+                u64::MAX
+            };
             let below = path.strip_prefix(top).unwrap_or(&path).to_owned();
             if about.is_symlink() {
                 all.push((path, length));

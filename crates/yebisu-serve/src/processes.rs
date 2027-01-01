@@ -34,6 +34,27 @@ pub fn started_by(window: Option<i32>, mark: &str) -> Vec<Process> {
     select(window, all(mark))
 }
 
+/// The same for the keeper itself: everything below it but the core's.
+#[cfg(target_os = "linux")]
+pub fn started_by_keeper(keeper: i32, mark: &str) -> Vec<Process> {
+    let all = all(mark);
+    let ids = below(&all, vec![keeper]);
+    let core = below(&all, chosen(&all, |process| process.is_core));
+    all.into_iter()
+        .filter(|process| ids.contains(&process.id) && !core.contains(&process.id))
+        .filter(|process| is_window(process.id))
+        .collect()
+}
+
+/// The core and everything below it or from one of its terminals.
+#[cfg(target_os = "linux")]
+pub fn of_the_core(mark: &str) -> Vec<Process> {
+    let mut all = all(mark);
+    let core = below(&all, chosen(&all, |process| process.is_core));
+    all.retain(|process| core.contains(&process.id));
+    all
+}
+
 /// A process that a window can be. Everything of the computer is below the
 /// first one, so taking that for a window would mean everybody's programs.
 fn is_window(id: i32) -> bool {
@@ -45,37 +66,37 @@ fn parent() -> Option<i32> {
     rustix::process::getppid().map(|id| id.as_raw_nonzero().get())
 }
 
-fn select(window: Option<i32>, all: Vec<Process>) -> Vec<Process> {
-    let mut children: BTreeMap<i32, Vec<&Process>> = BTreeMap::new();
-    for process in &all {
-        children.entry(process.parent).or_default().push(process);
+fn chosen(all: &[Process], is: impl Fn(&Process) -> bool) -> Vec<i32> {
+    let chosen = all.iter().filter(|process| is(process));
+    chosen.map(|process| process.id).collect()
+}
+
+/// These and everything below them.
+fn below(all: &[Process], top: Vec<i32>) -> BTreeSet<i32> {
+    let mut children: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+    for process in all {
+        children.entry(process.parent).or_default().push(process.id);
     }
-    let below = |top: Vec<i32>| {
-        let mut seen: BTreeSet<i32> = top.iter().copied().collect();
-        let mut open = top;
-        while let Some(id) = open.pop() {
-            for child in children.get(&id).into_iter().flatten() {
-                if seen.insert(child.id) {
-                    open.push(child.id);
-                }
+    let mut seen: BTreeSet<i32> = top.iter().copied().collect();
+    let mut open = top;
+    while let Some(id) = open.pop() {
+        for child in children.get(&id).into_iter().flatten() {
+            if seen.insert(*child) {
+                open.push(*child);
             }
         }
-        seen
-    };
-    let ids = |is: &dyn Fn(&Process) -> bool| -> Vec<i32> {
-        all.iter()
-            .filter(|process| is(process))
-            .map(|process| process.id)
-            .collect()
-    };
-    let core = below(ids(&|process| process.is_core));
-    let mut ours = below(ids(&|process| process.is_marked));
+    }
+    seen
+}
+
+fn select(window: Option<i32>, all: Vec<Process>) -> Vec<Process> {
+    let core = below(&all, chosen(&all, |process| process.is_core));
+    let mut ours = below(&all, chosen(&all, |process| process.is_marked));
     let window = window.filter(|id| is_window(*id));
-    ours.extend(window.map(|id| below(vec![id])).unwrap_or_default());
-    all.iter()
+    ours.extend(window.map(|id| below(&all, vec![id])).unwrap_or_default());
+    all.into_iter()
         .filter(|process| ours.contains(&process.id) && !core.contains(&process.id))
         .filter(|process| Some(process.id) != window && is_window(process.id))
-        .cloned()
         .collect()
 }
 

@@ -107,7 +107,12 @@ impl Renames {
     }
 
     /// The name in a text between two quotes; `place` begins with the first one.
-    fn quoted(&self, text: &str, place: Range<usize>, is_action: bool) -> Option<(Range<usize>, &str)> {
+    fn quoted(
+        &self,
+        text: &str,
+        place: Range<usize>,
+        is_action: bool,
+    ) -> Option<(Range<usize>, &str)> {
         let (before, start) = (&text[..place.start], place.start + 1);
         let inner = &text[start..place.end];
         for head in ["mods/", "mod.open:"] {

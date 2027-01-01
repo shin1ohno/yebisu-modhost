@@ -14,12 +14,7 @@ use super::{Docking, Home, Record, Records, job::Job, keys::Bindings, rename::Re
 use crate::{
     Error, Result,
     disk::{self, files_in},
-    place::{
-        ModFolder, Plan, Shipped,
-        files::names,
-        json,
-        layout::SIDES,
-    },
+    place::{ModFolder, Plan, Shipped, files::names, json, layout::SIDES},
 };
 
 /// More mods than any entry of the gallery brings; the largest has 57.
@@ -240,4 +235,3 @@ fn undock(folder: &ModFolder, copied: &Path, docking: Docking) -> Result<()> {
     about.insert("place".to_owned(), "none".into());
     disk::write_json(&path, &about)
 }
-

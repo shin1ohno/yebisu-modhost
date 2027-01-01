@@ -294,7 +294,9 @@ fn more_mods_than_any_entry_has_are_refused() -> Test {
     for number in 0..150 {
         put(&root, &format!("mods/m{number}/main.js"), "")?;
     }
-    let error = install(&world, &home, "me__many").err().ok_or("installed")?;
+    let error = install(&world, &home, "me__many")
+        .err()
+        .ok_or("installed")?;
     assert!(error.to_string().contains("151 mods"), "{error}");
     assert_eq!(home.records()?, Records::new());
     Ok(())

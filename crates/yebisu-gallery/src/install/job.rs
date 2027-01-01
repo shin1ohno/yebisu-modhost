@@ -136,11 +136,7 @@ impl<'a> Job<'a> {
     }
 
     /// Returns the themes that got another name.
-    fn add_themes(
-        &mut self,
-        plan: &Plan,
-        owner: &str,
-    ) -> Result<IndexMap<String, String>> {
+    fn add_themes(&mut self, plan: &Plan, owner: &str) -> Result<IndexMap<String, String>> {
         let records = &self.view.records;
         let mut renamed = IndexMap::new();
         for (name, file) in &plan.themes {
@@ -390,5 +386,6 @@ fn mentioned(plan: &Plan) -> BTreeMap<&String, BTreeSet<String>> {
             .collect()
     };
     let mods = plan.mods.iter();
-    mods.map(|(name, folder)| (name, of(&folder.files))).collect()
+    mods.map(|(name, folder)| (name, of(&folder.files)))
+        .collect()
 }

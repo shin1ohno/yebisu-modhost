@@ -297,8 +297,7 @@ impl Gallery {
             Ok(!decided.stopped && !before.is_some_and(|before| before.stopped))
         };
         let put = self.bring_in(look, &may_run, |is_loaded| {
-            let mut installed =
-                Installed::new(&look.entry, look.hash.clone(), look.others.clone());
+            let mut installed = Installed::new(&look.entry, look.hash.clone(), look.others.clone());
             let decided = self.state.change(|decided| {
                 let before = decided.installed.get(key);
                 installed.stopped = before.is_some_and(|before| before.stopped);

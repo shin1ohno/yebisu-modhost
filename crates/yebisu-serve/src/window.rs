@@ -5,6 +5,7 @@ use std::{
     collections::VecDeque,
     ffi::OsString,
     os::unix::{net::UnixStream, process::CommandExt},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -21,7 +22,7 @@ use crate::{
     herdr::Herdr,
     log::Log,
     places::Places,
-    processes::{self, MARK},
+    processes::{self, MARK, Process},
 };
 
 /// More ends than this within the time, and it stays down until someone asks.
@@ -89,6 +90,8 @@ struct Inner {
     /// Where programs are looked for, without the shims.
     path: OsString,
     log: Arc<Log>,
+    /// The program that holds the window's processes together, where that is possible.
+    keeper: Option<PathBuf>,
     shared: Mutex<Shared>,
     changed: Condvar,
 }
@@ -109,10 +112,21 @@ impl Window {
                 places: places.clone(),
                 path,
                 log,
+                keeper: None,
                 shared: Mutex::default(),
                 changed: Condvar::new(),
             }),
         }
+    }
+
+    /// With a [keeper](crate::keeper), which is a command of this program. Call it
+    /// before there is a clone.
+    #[cfg(target_os = "linux")]
+    pub fn kept_by(mut self, program: PathBuf) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.keeper = Some(program);
+        }
+        self
     }
 
     /// Runs it from now on, on a thread of its own.
@@ -293,7 +307,15 @@ impl Window {
             path.push(":");
             path.push(folder);
         }
-        let mut command = Command::new(&program);
+        let mut command = match &self.inner.keeper {
+            #[cfg(target_os = "linux")]
+            Some(keeper) => {
+                let mut command = Command::new(keeper);
+                command.arg(crate::keeper::COMMAND).arg(&program);
+                command
+            }
+            _ => Command::new(&program),
+        };
         for name in REMOVED {
             command.env_remove(name);
         }
@@ -351,8 +373,8 @@ impl Window {
                 Ok(None) => {}
             }
             if !self.is_wanted() {
-                below = processes::started_by(id, &mark);
-                self.quit(&mut child, id);
+                below = self.seen_below(id, &mark);
+                below.extend(self.quit(&mut child, id, &mark));
                 break None;
             }
             if !is_ready && UnixStream::connect(self.inner.places.window_socket()).is_ok() {
@@ -360,7 +382,7 @@ impl Window {
                 self.set(State::Ready(count));
             }
             if probed.elapsed() > PROBE {
-                below = processes::started_by(id, &mark);
+                below = self.seen_below(id, &mark);
                 if self.herdr.shown().is_ok() {
                     answered = Some(Instant::now());
                 }
@@ -368,8 +390,8 @@ impl Window {
                 // Before its first answer it may show the setup of a core, which
                 // answers nothing.
                 if answered.is_some_and(|last| last.elapsed() > HUNG) {
-                    below = processes::started_by(id, &mark);
-                    self.quit(&mut child, id);
+                    below = self.seen_below(id, &mark);
+                    below.extend(self.quit(&mut child, id, &mark));
                     break Some("it did not answer any more".to_owned());
                 }
             }
@@ -385,7 +407,15 @@ impl Window {
         why
     }
 
-    fn quit(&self, child: &mut Child, id: Option<i32>) {
+    /// What the window started, as far as a look tells. A keeper knows better what
+    /// of it is the person's, so then only what has the mark.
+    fn seen_below(&self, id: Option<i32>, mark: &str) -> Vec<Process> {
+        processes::started_by(id.filter(|_| self.inner.keeper.is_none()), mark)
+    }
+
+    /// Ends it. Returns what may be left of it, which is nothing unless it had to
+    /// be forced.
+    fn quit(&self, child: &mut Child, id: Option<i32>, mark: &str) -> Vec<Process> {
         self.set(State::Changing);
         let has_ended = |child: &mut Child, time: Duration| {
             let start = Instant::now();
@@ -399,16 +429,23 @@ impl Window {
         };
         let was_told = self.herdr.quit().is_ok();
         if was_told && has_ended(child, QUIT_TIME) {
-            return;
+            return Vec::new();
         }
-        for signal in [Signal::TERM, Signal::KILL] {
+        let signal = |signal: Signal| {
             if let Some(group) = id.and_then(Pid::from_raw) {
                 let _ = kill_process_group(group, signal);
             }
-            if has_ended(child, Duration::from_secs(2)) {
-                return;
-            }
+        };
+        signal(Signal::TERM);
+        // A keeper forces the window by itself and then ends the rest.
+        let is_kept = self.inner.keeper.is_some();
+        if has_ended(child, Duration::from_secs(if is_kept { 8 } else { 2 })) {
+            return Vec::new();
         }
+        let left = processes::started_by(id, mark);
+        signal(Signal::KILL);
+        has_ended(child, Duration::from_secs(2));
+        left
     }
 }
 

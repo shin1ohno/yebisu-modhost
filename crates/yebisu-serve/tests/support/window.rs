@@ -8,6 +8,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
+    process::Command,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
 };
@@ -105,7 +106,14 @@ impl Fake {
             "layout.switch" if name == "main" || has(format!("layouts/{name}.json")) => {
                 screen.layout = name;
             }
-            "mod.open" if has(format!("mods/{name}/main.js")) => screen.dialogs.push(name),
+            "mod.open" if has(format!("mods/{name}/main.js")) => {
+                // What a mod can do with Herdr's `exec`.
+                let script = self.app.join(format!("mods/{name}/start.sh"));
+                let _ = script
+                    .is_file()
+                    .then(|| Command::new("sh").arg(script).status());
+                screen.dialogs.push(name);
+            }
             "overlay.close" => drop(screen.dialogs.pop()),
             "app.quit" => {}
             _ => return json!({"error": format!("cannot do {command} {name}")}),

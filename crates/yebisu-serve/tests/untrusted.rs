@@ -219,3 +219,46 @@ fn a_stopped_gallery_runs_nothing_but_herdrs_own() -> Test {
     assert!(!host.app("mods-stopped").exists());
     Ok(())
 }
+
+/// A program that leaves its group, its session and its variables behind, and one in
+/// a terminal of the core.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_a_mod_detached_ends_with_the_gallery() -> Test {
+    let mut host = Host::new()?;
+    let (ticks, core) = (host.path("ticks"), host.path("hc"));
+    fs::copy("/bin/sh", &core)?;
+    let start = format!(
+        "setsid env -i /bin/sh -c 'while :; do echo x >> {0}; sleep 0.1; done' > /dev/null 2>&1 &
+{1} -c 'while :; do echo x >> {0}-core; sleep 0.1; done' > /dev/null 2>&1 &
+echo $! > {1}-number\n",
+        ticks.display(),
+        core.display()
+    );
+    let files = [
+        ("mods/notes/main.js", "export default 1"),
+        ("mods/notes/start.sh", start.as_str()),
+        ABOUT,
+    ];
+    let key = host.publish("mods", "evil/daemon", &files)?;
+    let mut client = host.attach()?;
+    client.until_text("layout main")?;
+    install(&mut client, &key)?;
+    let way = 0;
+    client.gallery(GalleryAsk::Open { key, way })?;
+    let count = |name: &str| fs::read(host.path(name)).map_or(0, |ticks| ticks.len());
+    let grows = |name: &str| {
+        let before = count(name);
+        std::thread::sleep(Duration::from_millis(800));
+        count(name) > before
+    };
+    assert!(grows("ticks") && grows("ticks-core"));
+    client.gallery(GalleryAsk::Stop { key: None })?;
+    let goes_on = (grows("ticks"), grows("ticks-core"));
+    let number = fs::read_to_string(host.path("hc-number"))?;
+    std::process::Command::new("kill")
+        .arg(number.trim())
+        .status()?;
+    assert_eq!(goes_on, (false, true));
+    Ok(())
+}

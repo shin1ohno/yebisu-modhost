@@ -19,6 +19,8 @@ use signal_hook::{
 };
 use yebisu_gallery::tools::Programs;
 
+#[cfg(target_os = "linux")]
+use crate::keeper;
 use crate::{
     Error, Result,
     attach::attach,
@@ -53,6 +55,8 @@ pub fn knows(args: &[String]) -> bool {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["attach", "--proto", "1", ..] => false,
+        #[cfg(target_os = "linux")]
+        [keeper::COMMAND, ..] => true,
         [first, ..] => [
             "attach",
             "help",
@@ -101,6 +105,8 @@ pub fn run(args: &[String]) -> Result<()> {
             let options = refresh_options(rest)?;
             renew(&Places::find()?, options)
         }
+        #[cfg(target_os = "linux")]
+        [keeper::COMMAND, program, args @ ..] => std::process::exit(keeper::keep(program, args)?),
         ["help"] => print(&format!("{USAGE}\n")),
         _ => Err(usage("unknown command")),
     }
@@ -225,6 +231,8 @@ fn serve(places: &Places) -> Result<()> {
     let path: OsString = shell::path(&places.home);
     seed::seed(&places.app, &version)?;
     let window = Window::new(places, path.clone(), log.clone());
+    #[cfg(target_os = "linux")]
+    let window = window.kept_by(std::env::current_exe()?);
     let reader = Reader::new(places, Programs::new(&path))?;
     let gallery = Arc::new(Gallery::new(places, reader, window.clone(), log.clone()));
     gallery.repair()?;
