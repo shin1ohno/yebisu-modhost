@@ -82,3 +82,15 @@ pub fn remove(path: &Path) -> Result<()> {
         other => Ok(other?),
     }
 }
+
+/// The files of a folder of our own with their paths. Links are left out.
+pub fn files_in(folder: &Path) -> Vec<PathBuf> {
+    let all = crate::place::files::walk(folder, &|_, _| true);
+    all.into_iter()
+        .flat_map(|part| {
+            let path = part.path;
+            part.files.into_iter().map(move |name| path.join(name))
+        })
+        .filter(|path| !path.is_symlink() && path.is_file())
+        .collect()
+}

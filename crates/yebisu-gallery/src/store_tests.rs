@@ -57,7 +57,7 @@ fn old_commits_make_room_unless_they_are_kept() -> Test {
     let commits: Vec<String> = ["a", "b", "c"].iter().map(|name| name.repeat(40)).collect();
     for (age, commit) in commits.iter().rev().enumerate() {
         let folder = world.path("store").join(commit);
-        put(&folder, "x", vec![0; 1000])?;
+        put(&folder, "x", vec![0; 10_000])?;
         let time = SystemTime::now() - Duration::from_secs(60 * age as u64);
         fs::File::open(&folder)?.set_modified(time)?;
     }
@@ -69,7 +69,7 @@ fn old_commits_make_room_unless_they_are_kept() -> Test {
     }
     // `a` is the oldest, but kept.
     let kept = BTreeSet::from([commits.first().cloned().unwrap_or_default()]);
-    store.prune_to(&kept, 2000)?;
+    store.prune_to(&kept, 20_000)?;
     let left = crate::place::files::names(&world.path("store"));
     let expected = [
         commits[0].clone(),
@@ -77,5 +77,50 @@ fn old_commits_make_room_unless_they_are_kept() -> Test {
         "incoming-young".to_owned(),
     ];
     assert_eq!(left, expected);
+    Ok(())
+}
+
+/// A few kilobytes of Git can name more files than a disk has room for.
+#[test]
+fn many_empty_files_are_too_large() -> Test {
+    let world = World::new()?;
+    let root = world.path("repositories/evil/bomb");
+    for file in 0..400 {
+        put(&root, &format!("a/{file}"), "")?;
+    }
+    commit(&root)?;
+    let git = |args: &[&str], given: &str| -> Test<String> {
+        let mut child = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            std::io::Write::write_all(&mut stdin, given.as_bytes())?;
+        }
+        Ok(String::from_utf8(child.wait_with_output()?.stdout)?
+            .trim()
+            .to_owned())
+    };
+    // The same folder 400 times.
+    let tree = git(&["rev-parse", "HEAD:a"], "")?;
+    let all: String = (0..400)
+        .map(|at| format!("040000 tree {tree}\td{at}\n"))
+        .collect();
+    let tree = git(&["mktree"], &all)?;
+    let name = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+    let head = git(
+        &[&name[..], &["commit-tree", &tree, "-m", "x"]].concat(),
+        "",
+    )?;
+    git(&["update-ref", "HEAD", &head], "")?;
+    let fetched = store(&world).fetch("evil/bomb", &head);
+    assert!(matches!(fetched, Err(Error::TooLarge(_))), "{fetched:?}");
+    assert_eq!(fs::read_dir(world.path("store"))?.count(), 0);
+
+    // `prune` sees what such files take.
+    let few = Weight::of(&root.join("a"), MOST);
+    assert_eq!((few.names, few.bytes), (400, 400 * NAME_BYTES));
     Ok(())
 }

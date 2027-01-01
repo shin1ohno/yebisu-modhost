@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Result,
-    install::{each_file, files_in},
     place::{
         Plan,
         files::{hash_file, hex},
@@ -15,7 +14,7 @@ use crate::{
 
 /// Changes when the way the content is counted does; then everything is asked
 /// for again.
-const VERSION: &str = "yebisu-gallery 1";
+const VERSION: &str = "yebisu-gallery 2";
 
 struct Hasher(Sha256);
 
@@ -44,9 +43,9 @@ pub fn content_hash(plan: &Plan) -> Result<String> {
         hash.field(b"mod");
         hash.field(name.as_bytes());
         hash.field(folder.repository.as_deref().unwrap_or_default().as_bytes());
-        each_file(&folder.folder, &folder.root, &mut |below, file| {
-            hash.file(below, file)
-        })?;
+        for file in folder.files.files() {
+            hash.file(&file.below, &file.path)?;
+        }
     }
     let mut layouts: Vec<_> = plan.layouts.iter().collect();
     layouts.sort_by_key(|(name, _)| *name);
@@ -59,11 +58,10 @@ pub fn content_hash(plan: &Plan) -> Result<String> {
         hash.field(b"theme");
         hash.file(name.as_ref(), file)?;
     }
-    for name in &plan.assets {
+    for (name, files) in &plan.assets {
         hash.field(b"asset");
-        for file in files_in(&plan.base.join(name)) {
-            let below = file.strip_prefix(&plan.base).unwrap_or(&file);
-            hash.file(below, &file)?;
+        for file in files.files() {
+            hash.file(&std::path::Path::new(name).join(&file.below), &file.path)?;
         }
     }
     for (section, binds) in &plan.keys {

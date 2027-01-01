@@ -35,7 +35,7 @@ pub fn put_json(root: &Path, path: &str, value: &Value) -> Test {
 /// Every file below a folder with its text.
 pub fn files(root: &Path) -> Test<Vec<(String, String)>> {
     let mut out = Vec::new();
-    for file in crate::install::files_in(root) {
+    for file in crate::disk::files_in(root) {
         let name = file.strip_prefix(root)?.to_string_lossy().into_owned();
         out.push((name, String::from_utf8_lossy(&fs::read(file)?).into_owned()));
     }

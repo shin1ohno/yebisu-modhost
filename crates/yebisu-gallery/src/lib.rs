@@ -20,6 +20,7 @@ pub mod scan;
 pub mod state;
 pub mod store;
 pub mod tools;
+pub mod tree;
 
 pub use disk::{read_json, remove, write, write_json};
 pub use error::{Error, Result};

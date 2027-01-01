@@ -114,27 +114,6 @@ pub fn below(path: &Path, top: &Path) -> String {
     parts.join("/")
 }
 
-/// Hash of the files of a mod, so that the same mod is installed once. Files
-/// that editors want beside a mod do not count, nor do links.
-pub fn tree_hash(folder: &Path) -> Result<String> {
-    let mut hash = Sha256::new();
-    for part in walk(folder, &is_own) {
-        for name in part.files {
-            let path = part.path.join(&name);
-            if ["gpui-kit.d.ts", "jsconfig.json"].contains(&name.as_str()) || path.is_symlink() {
-                continue;
-            }
-            hash.update(below(&path, folder));
-            hash.update([0]);
-            hash_file(&path, &mut hash)?;
-            hash.update([0]);
-        }
-    }
-    let mut text = hex(&hash.finalize());
-    text.truncate(16);
-    Ok(text)
-}
-
 pub fn hash_file(path: &Path, hash: &mut Sha256) -> Result<()> {
     let mut file = fs::File::open(path)?;
     let mut buffer = vec![0; 64 << 10];
@@ -149,20 +128,6 @@ pub fn hash_file(path: &Path, hash: &mut Sha256) -> Result<()> {
 
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// All scripts of a mod, one after the other.
-pub fn sources(folder: &Path) -> String {
-    let mut scripts = Vec::new();
-    for part in walk(folder, &is_own) {
-        for name in part.files {
-            let path = part.path.join(&name);
-            if (name.ends_with(".js") || name.ends_with(".mjs")) && !path.is_symlink() {
-                scripts.extend(text::read(&path));
-            }
-        }
-    }
-    scripts.join("\n")
 }
 
 pub fn has_code(folder: &Path) -> bool {

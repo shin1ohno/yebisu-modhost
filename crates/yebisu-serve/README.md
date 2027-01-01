@@ -80,6 +80,11 @@ plans and installs; this crate decides when.
   the iPad shows says so.
 - **Updating, stopping and removing end the window**, because Herdr cannot unload code.
   It is back after a second or two. A first installation leaves it running.
+- **Stopping waits for nothing** but the window's end: what may have to fetch or read an
+  entry has another thread (`gallery/mod.rs`) and never holds the lock on the app home.
+- **With the whole gallery stopped** only Herdr's own mods run. Those of the person, and
+  whatever mods wrote beside them, lie in `mods-stopped` of the app home until it is
+  started again.
 - **Programs of the host are never installed.** The answer has the command from the
   entry's documents and whether the program is missing.
 
@@ -100,7 +105,7 @@ describes its view once. That says nothing about whether it works well.
 `cargo test -p yebisu-serve` runs the real commands against a stand-in for the window
 (`tests/support/window.rs`) and a gallery made on the spot: `tests/attach.rs` the link and
 crashes, `tests/gallery.rs` approval, updates, stopping, removing and work without a
-network, `tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
+network, `tests/untrusted.rs` entries that mean harm, `tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
 
 `examples/drive.rs` does it with the real window, the real index and entries of the
 gallery; it runs their code, so use it in a sandbox. On 2026-12-25, on Linux with

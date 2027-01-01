@@ -86,7 +86,7 @@ fn exactly_what_is_installed_is_looked_into() -> Test {
     put(&root, "mods/notes/icon.svg", "<svg/>")?;
     put(&root, "mods/notes/node_modules/x/x.js", "exec('npm', [])")?;
     put(&root, "install.sh", "curl")?;
-    let found = scan_plan(&world.plan("me__notes", Kind::Mod, &[])?)?;
+    let found = scan_plan(&world.plan("me__notes", Kind::Mod, &[])?);
     assert_eq!(words(&found.programs), ["git"]);
     assert_eq!(words(&found.brought), ["notes/tools/ask.py"]);
     Ok(())

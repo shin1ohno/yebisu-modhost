@@ -6,10 +6,11 @@ use std::{
 };
 
 use super::{
-    files::{names, sources},
+    files::names,
     layout::Spot,
     text::{Pattern, literal, patterns, strip},
 };
+use crate::tree::{Room, Tree};
 
 patterns! {
     SPACES = r"\s+";
@@ -71,7 +72,11 @@ impl Prints {
         let all: BTreeMap<String, HashSet<String>> = names(mods)
             .into_iter()
             .map(|name| {
-                let lines = lines(&sources(&mods.join(&name)));
+                let folder = mods.join(&name);
+                let mut room = Room::default();
+                let files = Tree::list(&folder, mods, &mut room);
+                let scripts = files.and_then(|files| files.scripts(&folder, &mut room));
+                let lines = lines(&scripts.unwrap_or_default());
                 (name, lines)
             })
             .collect();

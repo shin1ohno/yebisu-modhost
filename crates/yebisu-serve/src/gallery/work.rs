@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeSet,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -38,6 +38,8 @@ const SETTLE: Duration = Duration::from_secs(6);
 const WINDOW_TIME: Duration = Duration::from_secs(20);
 /// How Herdr's words begin when it reads no key at all.
 const KEYS_REFUSED: &str = "keys.json was not applied";
+/// For leading the window away from what ends. It ends all the same.
+const LEAVE_TIME: Duration = Duration::from_secs(10);
 /// Dialogs of one entry that lie above each other.
 const MOST_DIALOGS: usize = 6;
 
@@ -50,6 +52,10 @@ pub struct Gallery {
     home: Home,
     window: Window,
     log: Arc<Log>,
+    /// Held while the state and the app home change, and never while something
+    /// is fetched or read: what stops code must not wait for that. Whoever takes
+    /// it looks at the state again.
+    hands: Mutex<()>,
 }
 
 /// What is known about all entries at one moment.
@@ -83,7 +89,27 @@ impl Gallery {
             reader,
             window,
             log,
+            hands: Mutex::default(),
         }
+    }
+
+    fn hands(&self) -> MutexGuard<'_, ()> {
+        self.hands.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Without the gallery only Herdr's own mods run, with it those that were
+    /// there before too.
+    fn sort_others(&self, is_stopped: bool) -> Result<()> {
+        if !is_stopped {
+            return Ok(self.home.bring_back()?);
+        }
+        let others = self.home.set_aside(&self.reader.shipped)?;
+        if !others.is_empty() {
+            let others = others.join(", ");
+            self.log
+                .say(format!("put aside while the gallery is stopped: {others}"));
+        }
+        Ok(())
     }
 
     /// Brings the app home in line with what was decided. Call it before the
@@ -105,6 +131,7 @@ impl Gallery {
             self.log.say(format!("took out what may not run: {key}"));
             self.home.remove(key)?;
         }
+        self.sort_others(decided.stopped)?;
         for (key, installed) in &decided.installed {
             if may_run(key)
                 && !records.contains_key(key)
@@ -247,6 +274,7 @@ impl Gallery {
             ));
         }
         if approved.as_ref() == Some(&look.hash) {
+            let _hands = self.hands();
             self.state.change(|decided| {
                 decided.approved.insert(key.to_owned(), look.hash.clone());
             })?;
@@ -259,22 +287,26 @@ impl Gallery {
 
     fn put(&self, look: &Look, say: Say<'_>) -> Result<GalleryAnswer> {
         let key = &look.entry.key;
+        say("Installing");
+        let hands = self.hands();
         let decided = self.state.read()?;
+        if decided.approved.get(key) != Some(&look.hash) {
+            return Err(refused("It was removed meanwhile."));
+        }
         let before = decided.installed.get(key);
         let is_stopped = before.is_some_and(|before| before.stopped);
         let is_loaded = !decided.stopped && !is_stopped;
-        if is_loaded {
-            say("Installing");
-            if let Err(error) = self.write(look) {
-                self.restore(key, before);
-                return Err(error);
-            }
+        if is_loaded && let Err(error) = self.write(look) {
+            drop(hands);
+            self.restore(key, before);
+            return Err(error);
         }
         let mut installed = Installed::new(&look.entry, look.hash.clone(), look.others.clone());
         installed.stopped = is_stopped;
         let decided = self.state.change(|decided| {
             decided.installed.insert(key.clone(), installed);
         })?;
+        drop(hands);
         self.make_room(&decided, look);
         let notes = if is_loaded {
             self.settle(key)
@@ -307,6 +339,7 @@ impl Gallery {
         };
         if let Err(error) = self.put_back(key, before, &|_| {}) {
             self.log.say(format!("cannot bring back {key}: {error}"));
+            let _hands = self.hands();
             let _ = self.state.change(|decided| {
                 decided.installed.remove(key);
             });
@@ -320,6 +353,13 @@ impl Gallery {
             return Err(refused(
                 "Its files would be installed in another way than you approved.",
             ));
+        }
+        let _hands = self.hands();
+        let decided = self.state.read()?;
+        let now = decided.installed.get(key);
+        let may_run = !decided.stopped && decided.approved.get(key) == Some(&look.hash);
+        if !may_run || now.is_none_or(|now| now.stopped) {
+            return Err(refused("It was stopped or removed meanwhile."));
         }
         self.write(&look)
     }
@@ -367,6 +407,7 @@ impl Gallery {
             if has_keys && errors.any(|error| error.starts_with(KEYS_REFUSED)) {
                 // One key that Herdr cannot read, and no key works at all.
                 has_keys = false;
+                let _hands = self.hands();
                 notes.push(match self.home.drop_keys(key) {
                     Ok(()) => "Herdr refused its keys, so they were left out.".to_owned(),
                     Err(error) => error.to_string(),
@@ -451,9 +492,12 @@ impl Gallery {
         self.done(key, errors_of(&record, &shown))
     }
 
-    /// Leads the window away from the entry.
-    fn leave(&self, record: &Record) -> Result<()> {
+    /// Leads the window away from the entry, as far as that is done by `end`.
+    fn leave(&self, record: &Record, end: Instant) -> Result<()> {
         for _ in 0..MOST_DIALOGS {
+            if Instant::now() > end {
+                break;
+            }
             let shown = self.window.herdr.shown()?;
             if record.layouts.values().any(|name| *name == shown.layout) {
                 let mut args = Map::new();
@@ -471,22 +515,29 @@ impl Gallery {
     }
 
     fn close(&self, key: &str) -> Result<GalleryAnswer> {
-        self.leave(&self.loaded(key)?)?;
+        self.leave(&self.loaded(key)?, Instant::now() + WINDOW_TIME)?;
         self.done(key, Vec::new())
     }
 
-    /// Takes the entry's files out of the app while nothing of it runs.
-    fn take_out(&self, keys: &[String]) -> Result<()> {
-        let mut has_code = false;
+    /// Takes the entries' files out of the app while nothing of them runs; with
+    /// `is_all` every other mod too that Herdr does not bring itself.
+    fn take_out(&self, keys: &[String], is_all: bool) -> Result<()> {
+        let mut has_code = is_all;
+        // A window that does not answer is ended as it is.
+        let mut answers = true;
+        let end = Instant::now() + LEAVE_TIME;
         for key in keys {
             if let Some(record) = self.record(key)? {
                 has_code |= !record.mods.is_empty();
-                let _ = self.leave(&record);
+                answers = answers && self.leave(&record, end).is_ok();
             }
         }
         let take = || -> Result<()> {
             for key in keys {
                 self.home.remove(key)?;
+            }
+            if is_all {
+                self.sort_others(true)?;
             }
             Ok(())
         };
@@ -498,16 +549,18 @@ impl Gallery {
     }
 
     fn remove(&self, key: &str, say: Say<'_>) -> Result<GalleryAnswer> {
+        say("Removing");
+        let hands = self.hands();
         let record = self.record(key)?;
         if record.is_none() && !self.state.read()?.installed.contains_key(key) {
             return Err(refused("It is not installed."));
         }
-        say("Removing");
         self.state.change(|decided| {
             decided.installed.remove(key);
             decided.approved.remove(key);
         })?;
-        self.take_out(&[key.to_owned()])?;
+        self.take_out(&[key.to_owned()], false)?;
+        drop(hands);
         let mods = record.iter().flat_map(|record| record.mods.values());
         let kept: Vec<String> = mods
             .filter_map(|one| self.home.data(&one.to))
@@ -517,24 +570,27 @@ impl Gallery {
     }
 
     fn stop(&self, key: &str, say: Say<'_>) -> Result<GalleryAnswer> {
+        say("Stopping");
+        let hands = self.hands();
         if !self.state.read()?.installed.contains_key(key) {
             return Err(refused("It is not installed."));
         }
-        say("Stopping");
         self.state.change(|decided| {
             if let Some(one) = decided.installed.get_mut(key) {
                 one.stopped = true;
             }
         })?;
-        self.take_out(&[key.to_owned()])?;
+        self.take_out(&[key.to_owned()], false)?;
+        drop(hands);
         self.done(key, Vec::new())
     }
 
     fn stop_all(&self, say: Say<'_>) -> Result<GalleryAnswer> {
         say("Stopping");
+        let _hands = self.hands();
         self.state.change(|decided| decided.stopped = true)?;
         let keys: Vec<String> = self.home.records()?.into_keys().collect();
-        self.take_out(&keys)?;
+        self.take_out(&keys, true)?;
         Ok(GalleryAnswer::All { stopped: true })
     }
 
@@ -551,8 +607,14 @@ impl Gallery {
         if decided.approved.get(key) != Some(&look.hash) {
             return self.approval(&look);
         }
+        say("Starting");
+        let hands = self.hands();
+        let decided = self.state.read()?;
+        let is_installed = decided.installed.contains_key(key);
+        if !is_installed || decided.approved.get(key) != Some(&look.hash) {
+            return Err(refused("It was removed meanwhile."));
+        }
         if !decided.stopped {
-            say("Starting");
             self.write(&look)?;
         }
         // Last, so that it stays stopped if its files cannot be written.
@@ -561,6 +623,7 @@ impl Gallery {
                 one.stopped = false;
             }
         })?;
+        drop(hands);
         let notes = if decided.stopped {
             vec!["The whole gallery is stopped, so nothing of it runs yet.".to_owned()]
         } else {
@@ -570,7 +633,12 @@ impl Gallery {
     }
 
     fn start_all(&self, say: Say<'_>) -> Result<GalleryAnswer> {
-        let decided = self.state.change(|decided| decided.stopped = false)?;
+        let decided = {
+            let _hands = self.hands();
+            let decided = self.state.change(|decided| decided.stopped = false)?;
+            self.sort_others(false)?;
+            decided
+        };
         for (key, installed) in &decided.installed {
             let is_waiting = !installed.stopped
                 && decided.approved.get(key) == Some(&installed.hash)

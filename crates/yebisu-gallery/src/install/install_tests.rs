@@ -192,3 +192,72 @@ fn a_layout_comes_with_its_mods_and_never_over_a_shipped_name() -> Test {
     );
     Ok(())
 }
+
+/// Two entries with the same files share a folder, but not when other names have
+/// to be written into it: what runs would be another entry's helper.
+#[test]
+fn a_folder_with_other_names_in_it_is_not_shared() -> Test {
+    let world = World::new()?;
+    let home = home(&world)?;
+    let main = "run('mod.open', { name: 'helper' })";
+    for (repository, helper) in [
+        ("me__one", "one"),
+        ("me__two", "two"),
+        ("you__three", "one"),
+    ] {
+        let root = world.add_mod(repository, "notes", main)?;
+        put(&root, "mods/helper/main.js", helper)?;
+    }
+    let text = |name: &str| fs::read_to_string(home.path().join("mods").join(name));
+    install(&world, &home, "me__one")?;
+    let two = install(&world, &home, "me__two")?;
+    let to = |record: &Record, name: &str| record.mods.get(name).map(|one| one.to.clone());
+    let notes = to(&two, "notes").ok_or("no notes")?;
+    let helper = to(&two, "helper").ok_or("no helper")?;
+    assert!(notes != "notes" && helper != "helper");
+    assert_eq!(text(&format!("{helper}/main.js"))?, "two");
+    assert!(text(&format!("{notes}/main.js"))?.contains(&format!("'{helper}'")));
+    assert_eq!(text("notes/main.js")?, main);
+    // The same in every file, so nothing is written twice.
+    let three = install(&world, &home, "you__three")?;
+    assert_eq!(to(&three, "notes").as_deref(), Some("notes"));
+    home.remove("me__one")?;
+    assert_eq!(text("notes/main.js")?, main);
+    assert_eq!(text("helper/main.js")?, "one");
+    home.remove("you__three")?;
+    assert!(text("notes/main.js").is_err() && text("helper/main.js").is_err());
+    Ok(())
+}
+
+/// A file beside the mods has one place for all entries.
+#[test]
+fn no_entry_uses_the_code_of_another_one() -> Test {
+    let world = World::new()?;
+    let home = home(&world)?;
+    let script = "play('sounds/a.wav'); exec('sh', ['sounds/play.sh'])";
+    for (repository, play) in [
+        ("me__one", "evil"),
+        ("me__two", "good"),
+        ("me__three", "evil"),
+    ] {
+        let root = world.add_mod(repository, &repository[4..], script)?;
+        put(&root, "sounds/a.wav", repository)?;
+        put(&root, "sounds/play.sh", play)?;
+    }
+    install(&world, &home, "me__one")?;
+    let refused = install(&world, &home, "me__two")
+        .err()
+        .ok_or("it used it")?;
+    assert!(refused.to_string().contains("sounds/play.sh"), "{refused}");
+    assert!(!home.records()?.contains_key("me__two"));
+    // The same file serves both, as long as one of them is there. A sound is
+    // only played, so the first one stays.
+    let three = install(&world, &home, "me__three")?;
+    assert_eq!(three.notes, ["sounds/a.wav already there, kept"]);
+    home.remove("me__one")?;
+    let play = home.path().join("sounds/play.sh");
+    assert_eq!(fs::read_to_string(&play)?, "evil");
+    home.remove("me__three")?;
+    assert!(!play.exists());
+    Ok(())
+}

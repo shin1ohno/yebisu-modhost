@@ -36,7 +36,7 @@ fn a_file_that_never_ends_is_not_read() -> Test {
     let plan = world.plan("me__notes", Kind::Layout, &["layouts/a.json"])?;
     assert!(plan.layouts.is_empty() && plan.themes.is_empty() && plan.keys.is_empty());
     assert_eq!(crate::content::content_hash(&plan)?.len(), 64);
-    crate::scan::scan_plan(&plan)?;
+    crate::scan::scan_plan(&plan);
     crate::licence::licence(&root, &root);
     Ok(())
 }

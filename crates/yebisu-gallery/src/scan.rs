@@ -3,13 +3,9 @@
 
 use std::{collections::BTreeSet, ffi::OsStr, fs, os::unix::fs::PermissionsExt, path::Path};
 
-use crate::{
-    Result,
-    install::each_file,
-    place::{
-        Plan,
-        text::{self, Groups, fault_count, patterns},
-    },
+use crate::place::{
+    Plan,
+    text::{self, Groups, fault_count, patterns},
 };
 
 patterns! {
@@ -152,25 +148,24 @@ fn is_program(word: &str) -> bool {
 
 /// What all scripts of a plan do: of exactly the files that an installation
 /// copies, links between them included.
-pub fn scan_plan(plan: &Plan) -> Result<Findings> {
+pub fn scan_plan(plan: &Plan) -> Findings {
     let mut scripts = Vec::new();
     let mut brought = BTreeSet::new();
     for (name, folder) in &plan.mods {
-        each_file(&folder.folder, &folder.root, &mut |below, file| {
-            let end = below.extension().and_then(OsStr::to_str);
+        for file in folder.files.files() {
+            let end = file.below.extension().and_then(OsStr::to_str);
             let end = end.unwrap_or_default().to_lowercase();
             if ["js", "mjs", "cjs"].contains(&end.as_str()) {
-                scripts.extend(text::read(file));
-            } else if is_program_file(&end, file) {
-                brought.insert(format!("{name}/{}", below.display()));
+                scripts.extend(text::read(&file.path));
+            } else if is_program_file(&end, &file.path) {
+                brought.insert(format!("{name}/{}", file.below.display()));
             }
-            Ok(())
-        })?;
+        }
     }
-    Ok(Findings {
+    Findings {
         brought,
         ..scan(&scripts.join("\n"))
-    })
+    }
 }
 
 /// Something that another program can run, by its name or its rights.

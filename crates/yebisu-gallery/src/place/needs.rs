@@ -25,7 +25,7 @@ use std::{
 use serde_json::Value;
 
 use super::{
-    files::{is_fixture, sources},
+    files::is_fixture,
     plan::{Draft, Foreign, Taken},
     text::{Pattern, literal, patterns},
 };
@@ -413,10 +413,10 @@ fn borrow(
         .planner
         .shelf
         .find(repository)
-        .map(|root| root.join(path))
-        .filter(|folder| folder.is_dir());
-    if let Some(folder) = folder {
-        let script = sources(&folder);
+        .map(|root| (root.join(path), root))
+        .filter(|(folder, _)| folder.is_dir());
+    if let Some((folder, root)) = folder {
+        let script = draft.look(&folder, &root)?;
         if !fits(&script, &props_in(draft, name)) {
             let why = format!(
                 "{repository} has one, but it does not read the props this layout gives it"

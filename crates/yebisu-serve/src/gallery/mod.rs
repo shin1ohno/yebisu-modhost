@@ -1,5 +1,6 @@
-//! The gallery's part of the link. A request is answered by a thread of its own,
-//! one at a time; `list` has another one, so that it never waits for a download.
+//! The gallery's part of the link. Requests are answered by three threads, each
+//! one at a time: what may have to fetch or read an entry, which can take long;
+//! `list`; and what ends code. So nothing an entry does can hold up the last two.
 
 mod entry;
 mod pages;
@@ -33,6 +34,7 @@ struct Job {
 
 pub struct Desk {
     lists: SyncSender<Job>,
+    ends: SyncSender<Job>,
     work: SyncSender<Job>,
 }
 
@@ -48,6 +50,7 @@ impl Desk {
         };
         Ok(Self {
             lists: start("yebisu-list")?,
+            ends: start("yebisu-stop")?,
             work: start("yebisu-gallery")?,
         })
     }
@@ -56,6 +59,7 @@ impl Desk {
     pub fn ask(&self, client: &Arc<Client>, id: u32, ask: GalleryAsk) {
         let queue = match ask {
             GalleryAsk::List { .. } => &self.lists,
+            GalleryAsk::Stop { .. } | GalleryAsk::Remove { .. } => &self.ends,
             _ => &self.work,
         };
         let job = Job {

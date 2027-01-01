@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::{
     code::Prints,
     docs::whole_name,
-    files::{Reader, names, sources, tree_hash},
+    files::{Reader, names},
     json::{self, Dict},
     layout::{Part, SKIP, is_node, refs},
     needs::{Index, Shelf, gather, named_in, owner_of},
@@ -20,7 +20,10 @@ use super::{
     text::{self, Pattern, head, literal},
     ways::{add_ways, show_through},
 };
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    tree::{Room, Tree},
+};
 
 /// What Herdr ships with.
 #[derive(Clone, Debug)]
@@ -79,9 +82,10 @@ pub struct ModFolder {
     /// Its mod.json.
     pub about: Dict,
     pub has_view: bool,
+    /// What an installation copies.
+    pub files: Tree,
+    /// Of these files: two entries that bring the same ones share a folder.
     pub hash: String,
-    /// The repository's files; links do not lead out of them.
-    pub root: PathBuf,
     /// Why it is needed, if it is not the entry's own.
     pub needed: Option<String>,
     /// The other repository it comes from.
@@ -128,7 +132,7 @@ pub struct Plan {
     pub layouts: IndexMap<String, Value>,
     pub themes: IndexMap<String, PathBuf>,
     /// Folders with pictures, fonts and sounds.
-    pub assets: Vec<String>,
+    pub assets: IndexMap<String, Tree>,
     pub keys: IndexMap<String, Dict>,
     /// The best first.
     pub ways: Vec<Way>,
@@ -157,6 +161,8 @@ pub(super) struct Draft<'a> {
     pub docs: String,
     /// The entry's own mods.
     pub own: BTreeSet<String>,
+    /// For everything it reads and brings.
+    pub room: Room,
 }
 
 impl Draft<'_> {
@@ -168,15 +174,24 @@ impl Draft<'_> {
         self.scripts.get(name).map_or("", String::as_str)
     }
 
+    /// The scripts of a folder that may be the right one.
+    pub fn look(&mut self, folder: &Path, root: &Path) -> Result<String> {
+        Tree::list(folder, root, &mut self.room)?.scripts(folder, &mut self.room)
+    }
+
     /// Reads a mod folder into the plan.
     pub fn take(&mut self, name: &str, folder: &Path, from: Taken<'_>) -> Result<()> {
-        self.scripts.insert(name.to_owned(), sources(folder));
+        let root = from.root.unwrap_or(self.entry.root);
+        let files = Tree::list(folder, root, &mut self.room)?;
+        files.take_room(folder, &mut self.room)?;
+        let scripts = files.scripts(folder, &mut self.room)?;
+        self.scripts.insert(name.to_owned(), scripts);
         let taken = ModFolder {
             folder: folder.to_owned(),
             about: json::load_dict(&folder.join("mod.json")).unwrap_or_default(),
             has_view: folder.join("main.js").is_file(),
-            hash: tree_hash(folder)?,
-            root: from.root.unwrap_or(self.entry.root).to_owned(),
+            hash: files.hash()?,
+            files,
             needed: from.needed.map(str::to_owned),
             repository: from.repository.map(str::to_owned),
         };
@@ -222,6 +237,7 @@ impl Planner<'_> {
             scripts: IndexMap::new(),
             docs: String::new(),
             own: BTreeSet::new(),
+            room: Room::default(),
         };
         draft.read()?;
         draft.complete()?;
@@ -264,13 +280,21 @@ impl Draft<'_> {
         let themes = base.join("themes");
         for file in names(&themes) {
             let path = themes.join(&file);
-            if let Some(name) = file.strip_suffix(".json")
-                && json::load_dict(&path).is_some()
-            {
+            let Some(name) = file.strip_suffix(".json") else {
+                continue;
+            };
+            let bytes = std::fs::metadata(&path).map_or(0, |about| about.len());
+            self.room.take_bytes(&themes, bytes)?;
+            if json::load_dict(&path).is_some() {
                 self.plan.themes.insert(name.to_owned(), path);
             }
         }
-        self.plan.assets = self.assets(&base);
+        for name in self.assets(&base) {
+            let folder = base.join(&name);
+            let files = Tree::list(&folder, self.entry.root, &mut self.room)?;
+            files.take_room(&folder, &mut self.room)?;
+            self.plan.assets.insert(name, files);
+        }
         self.own = self.plan.mods.keys().cloned().collect();
         self.plan.keys = self.keys(&base);
         let docs: Vec<String> = ["RECIPE.md", "README.md"]
@@ -524,7 +548,7 @@ impl Plan {
             "mods": mods,
             "layouts": self.layouts,
             "themes": self.themes,
-            "assets": self.assets,
+            "assets": self.assets.keys().collect::<Vec<_>>(),
             "keys": self.keys,
             "entries": self.ways.iter().map(Way::to_json).collect::<Value>(),
             "notes": self.notes,

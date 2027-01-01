@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{
     docs::{as_pane, from_docs, whole_name},
-    files::{below, sources},
+    files::below,
     json::{self, Dict, is_true, number, text},
     layout::{Part, SIDES, Spot, is_root, refs, tidy},
     names::{by_name, piece},
@@ -160,7 +160,7 @@ pub(super) fn show_through(draft: &mut Draft<'_>) -> Result<ShownBy> {
             let Some(folder) = folder else {
                 continue;
             };
-            let script = sources(&folder);
+            let script = draft.look(&folder, root)?;
             let times = me.all(&script).len();
             if times == 0 || best.as_ref().is_some_and(|(most, ..)| times <= *most) {
                 continue;

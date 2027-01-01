@@ -204,7 +204,7 @@ impl Reader {
             .map(|folder| folder.folder.as_path())
             .collect();
         Ok(Findable {
-            findings: scan_plan(&look.plan)?,
+            findings: scan_plan(&look.plan),
             tools: wanted(&look.root, &look.plan.base, &folders, &self.programs),
             licence: licence(&look.root, &look.plan.base),
         })

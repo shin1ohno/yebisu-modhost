@@ -12,17 +12,23 @@ use std::{
 use crate::{
     Error, Result, disk,
     index::{is_commit, is_repository},
-    install::files_in,
     place::Shelf,
     program::Program,
+    tree,
 };
 
 /// Where public repositories are.
 pub const GITHUB: &str = "https://github.com";
 
-/// Of one repository, history folder included. The largest of the gallery has
-/// 300 MB of files.
-const MOST_BYTES: u64 = 1 << 30;
+/// Of one repository, history folder included. The largest of the gallery have
+/// 572 MB, and 11,044 files and folders.
+const MOST: Weight = Weight {
+    names: 100_000,
+    bytes: 1 << 30,
+};
+/// What an empty file or a folder takes on a disk. Git can name millions of them
+/// in a few kilobytes.
+const NAME_BYTES: u64 = 4 << 10;
 const FETCH_TIME: Duration = Duration::from_secs(10 * 60);
 /// All repositories together, before old ones are dropped.
 const ROOM: u64 = 4 << 30;
@@ -77,7 +83,7 @@ impl Store {
     fn fetch_to(&self, folder: &Path, repository: &str, commit: &str) -> Result<()> {
         fs::create_dir_all(folder)?;
         let watch = || {
-            if size_of(folder) > MOST_BYTES {
+            if Weight::of(folder, MOST).is_above(MOST) {
                 return Err(Error::TooLarge(repository.into()));
             }
             Ok(())
@@ -143,7 +149,9 @@ impl Store {
         if git(&["rev-parse", "HEAD"])?.trim() != commit {
             return Err(Error::Commit);
         }
-        disk::remove(&folder.join(".git"))
+        disk::remove(&folder.join(".git"))?;
+        watch()?;
+        tree::settle(folder)
     }
 
     /// Drops the commits that were not used for the longest time, until the rest
@@ -170,7 +178,7 @@ impl Store {
                 continue;
             }
             let used = entry.metadata()?.modified()?;
-            all.push((used, name, size_of(&entry.path())));
+            all.push((used, name, Weight::of(&entry.path(), MOST).bytes));
         }
         all.sort();
         let mut total: u64 = all.iter().map(|(_, _, size)| size).sum();
@@ -187,11 +195,40 @@ impl Store {
     }
 }
 
-fn size_of(folder: &Path) -> u64 {
-    files_in(folder)
-        .iter()
-        .filter_map(|file| Some(fs::symlink_metadata(file).ok()?.len()))
-        .sum()
+/// What a folder takes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Weight {
+    names: usize,
+    bytes: u64,
+}
+
+impl Weight {
+    /// Ends where it is above `most`: it is too much then, and how much does not
+    /// matter.
+    fn of(folder: &Path, most: Self) -> Self {
+        let mut weight = Self::default();
+        let mut folders = vec![folder.to_owned()];
+        while let Some(folder) = folders.pop() {
+            // Git removes files of its own while it works.
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let about = entry.metadata().ok();
+                let is_folder = about.as_ref().is_some_and(fs::Metadata::is_dir);
+                weight.names += 1;
+                weight.bytes += about.map_or(0, |about| about.len()).max(NAME_BYTES);
+                if is_folder {
+                    folders.push(entry.path());
+                }
+                if weight.is_above(most) {
+                    return weight;
+                }
+            }
+        }
+        weight
+    }
+
+    fn is_above(self, most: Self) -> bool {
+        self.names > most.names || self.bytes > most.bytes
+    }
 }
 
 /// The repositories of one plan, by the commits the index names.
