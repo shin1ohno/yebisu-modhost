@@ -142,7 +142,9 @@ fn a_step_leaves_no_program_behind() -> Test {
 }
 
 /// A keeper that a step ends by force takes nothing with it. Its group goes all the same,
-/// and on Linux what left that and has the mark.
+/// and what left that and has the mark. Only Linux has keepers: elsewhere this would end
+/// the program of the tests.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_that_ends_its_keeper_ends_too() -> Test {
     let mut world = World::new()?;
@@ -156,13 +158,8 @@ fn a_step_that_ends_its_keeper_ends_too() -> Test {
         format!("while sleep 0.05; do echo x >> {}; done", file.display())
     };
     let script = format!(
-        "env -u {MARK} sh -c '{}' &\n{} sh -c '{}' &\nsleep 0.4; kill -9 $PPID; sleep 20",
+        "env -u {MARK} sh -c '{}' &\nsetsid sh -c '{}' &\nsleep 0.4; kill -9 $PPID; sleep 20",
         ticks("group"),
-        if cfg!(target_os = "linux") {
-            "setsid"
-        } else {
-            ""
-        },
         ticks("marked"),
     );
     let start = Instant::now();
