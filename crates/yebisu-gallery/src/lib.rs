@@ -15,15 +15,17 @@ pub mod index;
 pub mod install;
 pub mod licence;
 mod memory;
+pub mod packages;
 pub mod place;
 mod program;
 pub mod scan;
+pub mod setup;
 pub mod state;
 pub mod store;
 pub mod tools;
 pub mod tree;
 
-pub use disk::{read_json, remove, write, write_json};
+pub use disk::{copy_all, is_same, read_json, remove, write, write_json};
 pub use error::{Error, Result};
 
 /// A text of the gallery for the person: without control characters, and with an
@@ -44,6 +46,8 @@ fn is_direction(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+#[cfg(test)]
+mod disk_tests;
 #[cfg(test)]
 mod patterns_tests;
 #[cfg(test)]

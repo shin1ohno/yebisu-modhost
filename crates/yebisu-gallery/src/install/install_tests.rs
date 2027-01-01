@@ -310,7 +310,7 @@ fn what_changed_meanwhile_is_seen() -> Test {
     world.add_mod("me__notes", "notes", "export default 1")?;
     world.add_mod("you__notes", "notes", "export default 2")?;
     let plan = world.plan("me__notes", Kind::Mod, &[])?;
-    let ready = || home.stage(&plan, &world.shipped, Docking::Never);
+    let ready = || home.stage(&plan, &world.shipped, Docking::Never, &Made::new());
     let old = ready()?;
     install(&world, &home, "you__notes")?;
     assert_eq!(home.put(&old)?, None);

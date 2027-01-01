@@ -11,6 +11,8 @@ gallery. [`yebisu-serve`](../yebisu-serve/README.md) decides when anything is in
 | `tree` | the one list of an entry's files that all below go by, with its limits and its way with links |
 | `place` | the plan: which mods, layouts, keys and themes go where, and the ways in |
 | `scan`, `tools`, `licence` | the programs and hosts its code names, whether it writes files, the programs its documents want on the host, the licence |
+| `setup` | what an entry needs beside its files: the steps with their whole commands, what only the person can do, what is left out and why |
+| `packages` | the command that installs a missing program on this host, by the package manager it has |
 | `content` | the hash an approval names, of every file that would be installed |
 | `state` | what is approved, installed and stopped |
 | `install` | into Herdr's app home and out again; every file in one step, and an installation cut short is undone |
@@ -57,6 +59,28 @@ document the first 300 KB are read (the longest has 212).
 
 One thing differs on purpose, outside the plan: a mod never docks itself into the layout
 on the screen (`Docking::Never`); the way in is always a layout or a dialog of its own.
+
+## The setup steps
+
+`setup` reads and runs nothing; `yebisu-serve` runs what the person approved. It finds, in
+the order they are done: the packages of a mod, an install script of the repository that
+does more than placing files, programs the repository has the source of and the mods call,
+Python packages, install commands of the documents, files the documents put into the home
+folder, and hooks or a status line for an agent. What the host has installed changes
+nothing in this; only scripts that are for macOS alone are left out elsewhere.
+
+A command of the documents is no step, and is told with its reason, if it has a place to
+fill in, removes something, needs the computer's package manager, or is for Herdr or an
+agent itself. `sudo` is taken off; what then cannot work fails and is told.
+
+They are ported from the test campaign's `prepare.py`, not copied: it may look at what the
+host has, this may not. `SETUP=1` with `examples/plans.rs` tells the steps of each entry.
+On 2027-01-01, on Linux, 649 of the 2,846 entries had steps, 944 in all; the Python found
+650 entries, 615 of them the same. The other 35 were scripts that the checkouts of the
+campaign do not have (10), scripts for macOS, scripts that only place files or that the
+mod calls itself from a switch in its settings, and builds that the placing makes
+needless. The 34 found only here were mostly scripts in a mod's own folder, which the
+Python sees once the mod is installed.
 
 `data/mods.txt` names every mod folder of the gallery of 2026-12-24, for mods that an entry
 needs from other repositories. The gallery's index has only names without paths; for

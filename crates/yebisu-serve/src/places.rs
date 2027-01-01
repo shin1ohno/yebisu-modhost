@@ -186,6 +186,16 @@ impl Places {
         self.state.join("tries.json")
     }
 
+    /// What steps of the entries made, a folder for each entry.
+    pub fn setups(&self) -> PathBuf {
+        self.state.join("setups")
+    }
+
+    /// Programs that such steps installed. Mods find them by their name.
+    pub fn programs(&self) -> PathBuf {
+        self.state.join("programs")
+    }
+
     pub fn pictures(&self) -> PathBuf {
         self.state.join("pictures")
     }

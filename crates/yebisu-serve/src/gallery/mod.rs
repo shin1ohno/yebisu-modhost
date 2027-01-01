@@ -1,11 +1,17 @@
-//! The gallery's part of the link. Requests are answered by three threads, each
-//! one at a time: what may have to fetch or read an entry, which can take long;
-//! `list`; and what ends code. So nothing an entry does can hold up the last two.
+//! The gallery's part of the link. Requests are answered by five threads, each one at a
+//! time: `list`; what ends code; `details`; what opens and closes; and what installs,
+//! which can take long when an entry has to be built. So nothing an entry does can hold
+//! up the first two, and while one is built the others can be read and used.
 
+mod difference;
 mod entry;
+mod journal;
+mod merge;
 mod pages;
 mod pictures;
 pub mod refresh;
+mod runner;
+mod setup;
 mod words;
 mod work;
 
@@ -20,6 +26,8 @@ use std::{
 use yebisu_scene_wire::{GalleryAnswer, GalleryAsk, GalleryItem, GalleryKind};
 
 pub use entry::Reader;
+pub use runner::Runner;
+pub use setup::{Setups, python_folders};
 pub use work::Gallery;
 
 use crate::{Result, client::Client};
@@ -35,6 +43,8 @@ struct Job {
 pub struct Desk {
     lists: SyncSender<Job>,
     ends: SyncSender<Job>,
+    looks: SyncSender<Job>,
+    shows: SyncSender<Job>,
     work: SyncSender<Job>,
 }
 
@@ -51,6 +61,8 @@ impl Desk {
         Ok(Self {
             lists: start("yebisu-list")?,
             ends: start("yebisu-stop")?,
+            looks: start("yebisu-details")?,
+            shows: start("yebisu-open")?,
             work: start("yebisu-gallery")?,
         })
     }
@@ -60,6 +72,8 @@ impl Desk {
         let queue = match ask {
             GalleryAsk::List { .. } => &self.lists,
             GalleryAsk::Stop { .. } | GalleryAsk::Remove { .. } => &self.ends,
+            GalleryAsk::Details { .. } => &self.looks,
+            GalleryAsk::Open { .. } | GalleryAsk::Close { .. } => &self.shows,
             _ => &self.work,
         };
         let job = Job {

@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
 };
 
@@ -103,7 +104,13 @@ impl Home {
     }
 
     /// Takes as long as the entry is large. Only one at a time.
-    pub fn stage(&self, plan: &Plan, shipped: &Shipped, docking: Docking) -> Result<Staged> {
+    pub fn stage(
+        &self,
+        plan: &Plan,
+        shipped: &Shipped,
+        docking: Docking,
+        made: &Made,
+    ) -> Result<Staged> {
         if plan.mods.len() > place::MOST_MODS {
             return Err(Error::TooMany(plan.mods.len()));
         }
@@ -111,7 +118,7 @@ impl Home {
         let stage = self.stage_folder();
         disk::remove(&stage)?;
         let view = View::new(self, &seen, &plan.id);
-        let job = Job::new(&view, plan, shipped)?;
+        let job = Job::new(&view, plan, shipped, made)?;
         let mut staged = Staged {
             home: self.clone(),
             id: plan.id.clone(),
@@ -148,6 +155,9 @@ impl Home {
             }
             if info.rewritten {
                 rename_in(&to, &renames)?;
+            }
+            for (file, from) in made.get(name).into_iter().flatten() {
+                put_made(from, &to.join(file))?;
             }
             let is_helper = folder.needed.is_some();
             undock(&folder.about, folder.has_view, is_helper, &to, docking)?;
@@ -206,7 +216,8 @@ impl Home {
     /// Installs a plan in the place of what the same entry had before.
     pub fn install(&self, plan: &Plan, shipped: &Shipped, docking: Docking) -> Result<Record> {
         for _ in 0..MOST_TRIES {
-            if let Some(record) = self.put(&self.stage(plan, shipped, docking)?)? {
+            let staged = self.stage(plan, shipped, docking, &Made::new())?;
+            if let Some(record) = self.put(&staged)? {
                 return Ok(record);
             }
         }
@@ -216,6 +227,28 @@ impl Home {
 
 /// How often an entry is made ready while the home changes all the time.
 pub const MOST_TRIES: usize = 5;
+
+/// What steps of the entry made for its mods: for each mod the files and folders by
+/// their path in it, and where they are.
+pub type Made = BTreeMap<String, BTreeMap<String, PathBuf>>;
+
+/// The largest file of a step that is copied.
+const MOST_COPIED: u64 = 1 << 20;
+
+/// A folder is not copied: a step can make one with thousands of files.
+fn put_made(from: &Path, to: &Path) -> Result<()> {
+    disk::remove(to)?;
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let about = fs::metadata(from)?;
+    if about.is_dir() || about.len() > MOST_COPIED {
+        symlink(from, to)?;
+    } else {
+        fs::copy(from, to)?;
+    }
+    Ok(())
+}
 
 /// Writes files over those of a folder that was copied.
 fn put_over(files: &BTreeMap<String, Source>, folder: &Path) -> Result<()> {

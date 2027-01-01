@@ -1,8 +1,10 @@
 //! The host's sentences about an entry. Everything taken from the entry is
 //! shortened and without control characters; the client shows it as plain text.
 
+use std::collections::BTreeSet;
+
 use yebisu_gallery::{install::Opener, shorten, tools::Tool};
-use yebisu_scene_wire::{GalleryFacts, GalleryTool, limits::MAX_GALLERY_ROWS};
+use yebisu_scene_wire::{GalleryFacts, GalleryStep, GalleryTool, limits::MAX_GALLERY_ROWS};
 
 use super::entry::{Findable, Look};
 
@@ -42,9 +44,11 @@ fn names(all: &[impl AsRef<str>]) -> String {
 }
 
 /// What the entry asks for, in sentences.
-pub fn needs(look: &Look, found: &Findable) -> Vec<String> {
+///
+/// A client that does not know steps shows these, so no command is missing here.
+pub fn needs(look: &Look, found: &Findable, steps: &[GalleryStep]) -> Vec<String> {
     let findings = &found.findings;
-    let mut out = Vec::new();
+    let mut out: Vec<String> = steps.iter().map(step).collect();
     let programs: Vec<&String> = findings.programs.iter().collect();
     if !programs.is_empty() {
         out.push(format!(
@@ -97,13 +101,30 @@ pub fn needs(look: &Look, found: &Findable) -> Vec<String> {
     out
 }
 
+fn step(step: &GalleryStep) -> String {
+    if step.command.is_empty() {
+        let how = if step.difference.is_empty() {
+            "Makes"
+        } else {
+            "Changes"
+        };
+        return format!("{how} {}: {}.", step.file, step.title);
+    }
+    format!(
+        "Before it first opens this runs on the host, in {}:\n{}",
+        step.folder, step.command
+    )
+}
+
 fn missing(tool: &Tool) -> String {
     let command = shorten(&tool.command, 300);
-    if tool.name.is_empty() {
-        format!("Its documents ask you to run this on the host: {command}")
-    } else {
-        let name = shorten(&tool.name, 80);
-        format!("Wants {name}, which is not on this host. Its documents say: {command}")
+    let name = shorten(&tool.name, 80);
+    match (name.as_str(), command.as_str()) {
+        ("", command) => format!("Its documents ask you to run this on the host: {command}"),
+        (name, "") => format!("Wants {name}, which is not on this host."),
+        (name, command) => {
+            format!("Wants {name}, which is not on this host. This installs it: {command}")
+        }
     }
 }
 
@@ -117,7 +138,16 @@ fn rows(all: impl IntoIterator<Item = String>) -> Vec<String> {
     all
 }
 
-pub fn facts(look: &Look, found: Findable, is_approved: bool, picture: String) -> GalleryFacts {
+/// What approving names.
+pub struct Asked {
+    pub hash: String,
+    /// Changes to files of the person that are new to them.
+    pub changes: BTreeSet<String>,
+    pub steps: Vec<GalleryStep>,
+    pub is_approved: bool,
+}
+
+pub fn facts(look: &Look, found: Findable, asked: Asked, picture: String) -> GalleryFacts {
     let entry = &look.entry;
     let mut notes = look.plan.notes.clone();
     let guesses = look.plan.guesses.iter();
@@ -135,7 +165,7 @@ pub fn facts(look: &Look, found: Findable, is_approved: bool, picture: String) -
     });
     let others = look.others.iter();
     GalleryFacts {
-        hash: look.hash.clone(),
+        hash: asked.hash,
         source: format!(
             "https://github.com/{}/tree/{}/{}",
             entry.repository, entry.commit, entry.path
@@ -149,7 +179,10 @@ pub fn facts(look: &Look, found: Findable, is_approved: bool, picture: String) -
         tools: tools.collect(),
         others: rows(others.map(|(name, commit)| format!("{name} at {commit}"))),
         notes: rows(notes),
-        approved: is_approved,
+        approved: asked.is_approved,
+        steps: asked.steps,
+        yours: rows(look.setup.yours.clone()),
+        left_out: rows(look.setup.left_out.clone()),
         picture,
     }
 }

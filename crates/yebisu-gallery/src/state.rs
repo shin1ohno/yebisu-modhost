@@ -1,7 +1,10 @@
 //! What the person decided: which content may run, what is installed, and
 //! whether anything of the gallery runs at all. One file, always whole.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +18,9 @@ pub struct State {
     /// The hash of the content that may run, by entry.
     pub approved: BTreeMap<String, String>,
     pub installed: BTreeMap<String, Installed>,
+    /// The changes to files of the person that were shown and may be made, by entry.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub changes: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// An installed entry, with enough to install it again without the index.

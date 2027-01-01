@@ -29,6 +29,7 @@ fn look() -> Look {
         hash: "abc".to_owned(),
         others: BTreeMap::new(),
         root: PathBuf::new(),
+        setup: Default::default(),
     }
 }
 
@@ -37,6 +38,15 @@ fn found(script: &str, tools: Vec<Tool>) -> Findable {
         findings: scan(script),
         tools,
         licence: "MIT".to_owned(),
+    }
+}
+
+fn asked() -> Asked {
+    Asked {
+        hash: "abc".to_owned(),
+        changes: BTreeSet::new(),
+        steps: Vec::new(),
+        is_approved: false,
     }
 }
 
@@ -65,15 +75,15 @@ fn needs_are_sentences() {
     };
     let script = "exec('git', []); fetch('https://api.example.net'); writeTextFile(a, b)";
     assert_eq!(
-        needs(&look(), &found(script, vec![tool])),
+        needs(&look(), &found(script, vec![tool]), &[]),
         [
             "Starts programs of this host: git.",
             "Uses the network. Its code names api.example.net.",
             "Writes or removes files.",
-            "Wants jq, which is not on this host. Its documents say: brew install jq",
+            "Wants jq, which is not on this host. This installs it: brew install jq",
         ]
     );
-    let nothing = needs(&look(), &found("render()", Vec::new()));
+    let nothing = needs(&look(), &found("render()", Vec::new()), &[]);
     assert_eq!(nothing.len(), 1);
 }
 
@@ -82,7 +92,7 @@ fn facts_name_the_source_and_never_hide_how_much_there_is() {
     let hosts = (0..300).map(|at| format!("'https://h{at}.example.net/'"));
     let hosts: Vec<String> = hosts.collect();
     let found = found(&hosts.join(","), Vec::new());
-    let facts = facts(&look(), found, false, String::new());
+    let facts = facts(&look(), found, asked(), String::new());
     assert_eq!(
         facts.source,
         "https://github.com/Me/tools/tree/0123456789abcdef0123456789abcdef01234567/clock"

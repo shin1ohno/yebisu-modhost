@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use super::{
     InstalledMod, Opener, Record, SHIPPED_LAYOUTS, free_name, keys,
     rename::{self, Renames},
-    stage::{View, naming_text},
+    stage::{Made, View, naming_text},
 };
 use crate::{
     Error, Result, disk,
@@ -56,7 +56,7 @@ pub struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    pub fn new(view: &'a View<'a>, plan: &Plan, shipped: &Shipped) -> Result<Self> {
+    pub fn new(view: &'a View<'a>, plan: &Plan, shipped: &Shipped, made: &Made) -> Result<Self> {
         let mut job = Self {
             view,
             record: Record {
@@ -71,7 +71,7 @@ impl<'a> Job<'a> {
             keys: None,
         };
         let owner = slug(&plan.owner, 20);
-        job.name_mods(plan, shipped, &owner)?;
+        job.name_mods(plan, shipped, &owner, made)?;
         let themes = job.add_themes(plan, &owner)?;
         job.add_assets(plan)?;
         let layouts = job.add_layouts(plan, shipped, &themes, &owner)?;
@@ -79,7 +79,13 @@ impl<'a> Job<'a> {
         Ok(job)
     }
 
-    fn name_mods(&mut self, plan: &Plan, shipped: &Shipped, owner: &str) -> Result<()> {
+    fn name_mods(
+        &mut self,
+        plan: &Plan,
+        shipped: &Shipped,
+        owner: &str,
+        made: &Made,
+    ) -> Result<()> {
         let records = &self.view.records;
         let mut taken: BTreeSet<String> = self.view.names("mods").into_iter().collect();
         taken.extend(shipped.mods.iter().cloned());
@@ -94,7 +100,9 @@ impl<'a> Job<'a> {
             } else {
                 slug(name, 40)
             };
-            let shared = has_same(&to, folder);
+            // What a step made for it is no other entry's.
+            let is_own = made.contains_key(name);
+            let shared = !is_own && has_same(&to, folder);
             let to = if shared {
                 to
             } else if folder.is_fixed {
@@ -112,9 +120,9 @@ impl<'a> Job<'a> {
                 to,
                 hash: folder.hash.clone(),
                 shared,
+                rewritten: is_own,
                 from: folder.repository.clone(),
                 commit: folder.commit.clone(),
-                ..InstalledMod::default()
             };
             self.record.mods.insert(name.clone(), info);
         }

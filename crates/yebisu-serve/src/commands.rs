@@ -24,7 +24,7 @@ use crate::keeper;
 use crate::{
     Error, Result,
     attach::attach,
-    gallery::{Desk, Gallery, Reader, refresh},
+    gallery::{Desk, Gallery, Reader, Runner, Setups, refresh},
     house::{END_TIME, House, listen},
     log::Log,
     picture::Album,
@@ -234,7 +234,11 @@ fn serve(places: &Places) -> Result<()> {
     #[cfg(target_os = "linux")]
     let window = window.kept_by(std::env::current_exe()?);
     let reader = Reader::new(places, Programs::new(&path), &version)?;
-    let gallery = Arc::new(Gallery::new(places, reader, window.clone(), log.clone()));
+    let keeper = cfg!(target_os = "linux").then(std::env::current_exe);
+    let runner = Runner::new(places.home.clone(), path.clone(), keeper.transpose()?);
+    let setups = Setups::new(places, Programs::new(&path), runner);
+    let gallery = Gallery::new(places, reader, window.clone(), log.clone(), setups);
+    let gallery = Arc::new(gallery);
     gallery.repair()?;
     let kept = window.start()?;
     let house = Arc::new(House {

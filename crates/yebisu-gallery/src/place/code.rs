@@ -22,7 +22,7 @@ patterns! {
     OVERLAY_ONLY = r"props\(\)\??\.overlay";
     PANE_NEAR = r"props\(\)[^;\n]{0,40}\bpane\b";
     OVERLAY = r"\boverlay\b";
-    PLACEMENT = r"(?<![\w.])placement\(";
+    PLACEMENT = r"(?:^|[^\w.])placement\(";
     COMMAND = r#"["'`](tab|space|agent)\.(select|close|new|move|focus|rename)\b"#;
     DRAG = r"window_drag|win-close|window\.minimize|buttons";
     SPACES_CALL = r"\bspaces\(\)";

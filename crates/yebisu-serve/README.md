@@ -38,7 +38,7 @@ windows shall run before the first connection after a login.
 
 | Where | What |
 | -- | -- |
-| `~/.local/state/yebisu-modhost` (mode 0700) | the sockets, `window/herdr-app` where the parts have only `yebisu-window`, `serve.log`, `window.log`, the index, `commits/` with the files of entries by commit, `gallery.json` with what is approved and installed, `tries.json` |
+| `~/.local/state/yebisu-modhost` (mode 0700) | the sockets, `window/herdr-app` where the parts have only `yebisu-window`, `serve.log`, `window.log`, the index, `commits/` with the files of entries by commit, `gallery.json` with what is approved and installed, `tries.json`, `setups/` with a folder for each entry that has steps, `programs/` with links to the programs they made |
 | `~/.config/herdr-app-ipad` | Herdr's app home for the iPad, apart from the desktop app's `herdr-app`. Its first `settings.json` turns updates and telemetry off, and its `shared.json` skips the welcome |
 
 It lies below the home folder because mods may only read files there. The spaces and
@@ -52,16 +52,21 @@ under Herdr's name, as `window/herdr-app` of its parts, because mods and their t
 for that ([host/README.md](../../host/README.md), "Its name"); `status` gives the path. If
 the parts have only `yebisu-window`, that gets the name in the folder of the state. The
 folder is last on that `PATH`, so a mod that calls `herdr-app do …` gets
-the person's own Herdr or, on a host without one, this program.
+the person's own Herdr or, on a host without one, this program. Before it comes `programs`
+of the state folder, so what the setup of an entry made is found unless the person has
+a program of that name.
 
 When it ends by itself it starts again, after 0.1, 0.3, 0.9 and 2.7 s; the fifth end
 within two minutes leaves it down until a client comes or something is removed, and the
 client is told. One that answers nothing for 75 s is ended. It is ended with Herdr's own
 `app.quit`, which saves documents; TERM and KILL follow after 12 and 14 s.
 
-With the window end the programs its mods started, also those in process groups of
-their own: on Linux they are found by a mark in their environment, elsewhere as its
-descendants, which are looked at every 15 s; so after a crash there the newest may stay.
+With the window end the programs its mods started. On Linux a small program between the
+two (`keep-window`, `src/keeper.rs`) is where everything that detaches itself lands, so
+all of it is found, whatever it does to its group, its session and its environment.
+Elsewhere they are found as descendants, which are looked at every 15 s, and by a mark in
+their environment; one that got rid of both stays. A program that a mod lets cron, systemd
+or launchd start stays on every system.
 Herdr's core, its terminals and everything started in a terminal stay, because they
 belong to the person and are shown on the desktop too. So a terminal that a mod opened
 stays as well.
@@ -80,13 +85,38 @@ plans and installs; this crate decides when.
   the iPad shows says so.
 - **Updating, stopping and removing end the window**, because Herdr cannot unload code.
   It is back after a second or two. A first installation leaves it running.
-- **Stopping waits for nothing** but the window's end: what may have to fetch or read an
-  entry has another thread (`gallery/mod.rs`) and never holds the lock on the app home.
-- **With the whole gallery stopped** only Herdr's own mods run. Those of the person, and
-  whatever mods wrote beside them, lie in `mods-stopped` of the app home until it is
-  started again.
-- **Programs of the host are never installed.** The answer has the command from the
-  entry's documents and whether the program is missing.
+- **Stopping waits for nothing** but the window's end: what may have to fetch, read or run
+  something has other threads (`gallery/mod.rs`). An installation is made ready beside the
+  app home, which is locked only while names change.
+- **With the whole gallery stopped** only Herdr's own mods run, written anew by it. Those of
+  the person, whatever mods wrote beside them and the folders of Herdr's own mods lie in
+  `mods-stopped` of the app home until it is started again; a file of a shipped mod that
+  was changed comes back beside it with `-edited` in its name.
+- **Missing programs of the host are never installed.** The answer has the exact command:
+  that of the host's package manager where it has the program, else that of the entry's
+  documents.
+
+## Setup steps
+
+Some entries need more than their files. `yebisu-gallery` finds the steps, the answer to
+`details` shows each with its whole command or difference, the approval covers them, and
+`gallery/setup.rs` does them once.
+
+- Each entry has a folder in `setups`: `work` with a copy of its repository, `home`, which
+  is the `HOME` of its commands, `log.txt`, `done.json`, `journal.json` and `backup`.
+- A command runs as the person, without a terminal, with a time limit and never as an
+  administrator: `sudo` and the like are stand-ins that refuse. `stop` and `remove` end it.
+- A step that failed is told and the entry comes in without it. `install` tries the failed
+  ones again, never those that worked.
+- What the commands made for the user stays in `home`. Mods get what belongs into their
+  folders, `programs` gets links to programs, and only what the mods look for in the real
+  home folder is linked or written there.
+- A file of the person that would change is shown as a difference, and is changed only
+  after an approval of that difference. It is kept in `backup`, and comes back with `stop`
+  and `remove` as it was; what somebody else changed in it meanwhile is kept and told.
+
+It is no isolation. A command has the person's full rights and can write anywhere by an
+absolute path; `HOME` only leads well-behaved ones aside.
 
 ## refresh
 
@@ -105,7 +135,8 @@ describes its view once. That says nothing about whether it works well.
 `cargo test -p yebisu-serve` runs the real commands against a stand-in for the window
 (`tests/support/window.rs`) and a gallery made on the spot: `tests/attach.rs` the link and
 crashes, `tests/gallery.rs` approval, updates, stopping, removing and work without a
-network, `tests/untrusted.rs` entries that mean harm, `tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
+network, `tests/setup.rs` setup steps, `tests/untrusted.rs` entries that mean harm,
+`tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
 
 `examples/drive.rs` does it with the real window, the real index and entries of the
 gallery; it runs their code, so use it in a sandbox. On 2026-12-25, on Linux with

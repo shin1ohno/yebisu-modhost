@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use yebisu_gallery::{
     install::{Docking, Home},
     place::{Entry, Index, Kind, Plan, Planner, Shelf, Shipped, text},
+    setup,
 };
 
 struct Checkouts(PathBuf);
@@ -115,6 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         index: &index,
         shelf: &shelf,
     };
+    // With `SETUP` it tells what each entry needs beside its files.
     // With `INSTALL` every entry goes into this folder, alone.
     let home = std::env::var_os("INSTALL").map(PathBuf::from);
     let mut out = std::io::stdout().lock();
@@ -149,6 +151,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })?;
             let ms = start.elapsed().as_millis() as u64;
             let mut line = json!({"key": key, "ms": ms, "plan": plan.to_json()});
+            if std::env::var_os("SETUP").is_some() {
+                let found = setup::find(&plan, &root, word("fullName"));
+                line = json!({"key": key, "setup": found});
+            }
             if let Some(home) = &home {
                 line = json!({"key": key, "installed": installed(home, &plan, &shipped)?});
             }

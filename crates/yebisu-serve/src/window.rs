@@ -298,9 +298,13 @@ impl Window {
         self.dismiss_strangers();
         let _ = std::fs::remove_file(places.window_socket());
         std::fs::create_dir_all(&places.app)?;
+        let python = crate::gallery::python_folders(places);
         let mut path = OsString::from(places.shims());
         path.push(":");
         path.push(&self.inner.path);
+        // What steps of entries installed never takes the place of the person's.
+        path.push(":");
+        path.push(places.programs());
         let program = places.name_window()?;
         // Mods call `herdr-app`. The person's own goes first, if there is one.
         if let Some(folder) = program.parent() {
@@ -327,6 +331,10 @@ impl Window {
             .env("HERDR_TELEMETRY", "0")
             .env("PATH", path)
             .env("YEBISU_REMOTE", places.window_socket())
+            .env(
+                "PYTHONPATH",
+                std::env::join_paths(python).unwrap_or_default(),
+            )
             .env(MARK, self.mark(count))
             .current_dir(&places.home)
             .stdin(Stdio::null())

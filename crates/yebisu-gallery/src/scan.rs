@@ -146,11 +146,24 @@ fn is_program(word: &str) -> bool {
         && !word.ends_with('.')
 }
 
+/// All scripts of a plan.
+pub fn code_of(plan: &Plan) -> String {
+    scripts_of(plan, &mut BTreeSet::new())
+}
+
 /// What all scripts of a plan do: of exactly the files that an installation
 /// copies, links between them included.
 pub fn scan_plan(plan: &Plan) -> Findings {
-    let mut scripts = Vec::new();
     let mut brought = BTreeSet::new();
+    let scripts = scripts_of(plan, &mut brought);
+    Findings {
+        brought,
+        ..scan(&scripts)
+    }
+}
+
+fn scripts_of(plan: &Plan, brought: &mut BTreeSet<String>) -> String {
+    let mut scripts = Vec::new();
     let mut look = |name: &str, path: &Path| {
         let end = path.extension().and_then(OsStr::to_str);
         let end = end.unwrap_or_default().to_lowercase();
@@ -175,10 +188,7 @@ pub fn scan_plan(plan: &Plan) -> Findings {
     }
     let changed = plan.mods.values().flat_map(|folder| folder.changed());
     scripts.extend(changed.map(|(_, text)| text.to_owned()));
-    Findings {
-        brought,
-        ..scan(&scripts.join("\n"))
-    }
+    scripts.join("\n")
 }
 
 /// Something that another program can run, by its name or its rights.

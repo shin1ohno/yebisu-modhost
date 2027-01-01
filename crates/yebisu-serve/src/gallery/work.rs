@@ -23,6 +23,7 @@ use super::{
     entry::{Look, Reader},
     item_of, pictures,
     refresh::{self, Tries},
+    setup::{self, Setups},
     words,
 };
 use crate::{
@@ -52,6 +53,7 @@ pub struct Gallery {
     home: Home,
     window: Window,
     log: Arc<Log>,
+    setups: Setups,
     /// Held while the state and the app home change, and never while something
     /// is fetched or read: what stops code must not wait for that. Whoever takes
     /// it looks at the state again.
@@ -81,7 +83,13 @@ fn is_shown(record: &Record, shown: &Shown) -> bool {
 }
 
 impl Gallery {
-    pub fn new(places: &Places, reader: Reader, window: Window, log: Arc<Log>) -> Self {
+    pub fn new(
+        places: &Places,
+        reader: Reader,
+        window: Window,
+        log: Arc<Log>,
+        setups: Setups,
+    ) -> Self {
         Self {
             state: StateFile::new(places.gallery_state()),
             home: Home::new(&places.app),
@@ -89,6 +97,7 @@ impl Gallery {
             reader,
             window,
             log,
+            setups,
             hands: Mutex::default(),
         }
     }
@@ -131,6 +140,12 @@ impl Gallery {
             self.log.say(format!("took out what may not run: {key}"));
             self.home.remove(key)?;
         }
+        let keys: Vec<String> = decided.installed.keys().cloned().collect();
+        let is_loaded = |key: &str| {
+            let key = key.to_owned();
+            records.contains_key(&key) && may_run(&key)
+        };
+        self.setups.undo_others(&is_loaded, &keys)?;
         self.sort_others(decided.stopped)?;
         for (key, installed) in &decided.installed {
             if may_run(key)
@@ -238,29 +253,54 @@ impl Gallery {
         let picture = pictures::picture(&look.entry, &self.places.pictures());
         let now = self.now(self.reader.listing().unwrap_or_default())?;
         let found = self.reader.find(&look)?;
+        let asked = self.asked(&look, &now.decided)?;
         let is_approved = now.decided.approved.get(key) == Some(&look.hash);
         let picture = picture.map(|path| path.to_string_lossy().into_owned());
+        let needs = words::needs(&look, &found, &asked.steps);
+        let facts = words::facts(
+            &look,
+            found,
+            words::Asked {
+                is_approved: is_approved && asked.hash == look.hash,
+                ..asked
+            },
+            picture.unwrap_or_default(),
+        );
         Ok(GalleryAnswer::Details {
             item: item(&look.entry, &now),
             text: look.entry.blurb.clone(),
-            needs: words::needs(&look, &found),
-            facts: Box::new(words::facts(
-                &look,
-                found,
-                is_approved,
-                picture.unwrap_or_default(),
-            )),
+            needs,
+            facts: Box::new(facts),
         })
     }
 
     fn approval(&self, look: &Look) -> Result<GalleryAnswer> {
         let now = self.now(self.reader.listing().unwrap_or_default())?;
         let found = self.reader.find(look)?;
+        let asked = self.asked(look, &now.decided)?;
+        let needs = words::needs(look, &found, &asked.steps);
+        let facts = words::facts(look, found, asked, String::new());
         Ok(GalleryAnswer::Approval {
             item: item(&look.entry, &now),
             statement: words::statement(look),
-            needs: words::needs(look, &found),
-            facts: Box::new(words::facts(look, found, false, String::new())),
+            needs,
+            facts: Box::new(facts),
+        })
+    }
+
+    /// What the person is asked for: the content, and each change to a file of theirs
+    /// that they did not allow yet, as it was shown.
+    fn asked(&self, look: &Look, decided: &Decided) -> Result<words::Asked> {
+        let key = &look.entry.key;
+        let pending = self.setups.pending(key, look)?;
+        let allowed = decided.changes.get(key);
+        let is_new = |id: &String| !allowed.is_some_and(|allowed| allowed.contains(id));
+        let new: Vec<_> = pending.iter().filter(|one| is_new(&one.id)).collect();
+        Ok(words::Asked {
+            hash: setup::hash_with(&look.hash, &new),
+            changes: new.iter().map(|one| one.id.clone()).collect(),
+            steps: self.setups.shown(key, look, &pending),
+            is_approved: false,
         })
     }
 
@@ -273,19 +313,51 @@ impl Gallery {
                 "This entry has no mod and no layout that can be installed.",
             ));
         }
-        if approved.as_ref() == Some(&look.hash) {
+        let decided = self.state.read()?;
+        let asked = self.asked(&look, &decided)?;
+        if approved.as_ref() == Some(&asked.hash) {
             let _hands = self.hands();
             self.state.change(|decided| {
                 decided.approved.insert(key.to_owned(), look.hash.clone());
+                let changes = decided.changes.entry(key.to_owned()).or_default();
+                changes.extend(asked.changes);
+                if changes.is_empty() {
+                    decided.changes.remove(key);
+                }
             })?;
-        }
-        if self.state.read()?.approved.get(key) != Some(&look.hash) {
+        } else if decided.approved.get(key) != Some(&look.hash) || !asked.changes.is_empty() {
             return self.approval(&look);
         }
-        self.put(&look, say)
+        let trouble = self.take_steps(&look, say)?;
+        self.put(&look, trouble, say)
     }
 
-    fn put(&self, look: &Look, say: Say<'_>) -> Result<GalleryAnswer> {
+    /// Runs what the entry needs. What fails is told later and holds nothing up;
+    /// returned is what kept this from ending, which is told too.
+    fn take_steps(&self, look: &Look, say: Say<'_>) -> Result<Option<String>> {
+        let key = &look.entry.key;
+        self.setups.runner.begin(key);
+        // Whoever stopped or removed it before this could not end its steps.
+        let decided = self.state.read()?;
+        let may_run = decided.approved.get(key) == Some(&look.hash)
+            && !decided.stopped
+            && !decided.installed.get(key).is_some_and(|one| one.stopped);
+        let ran = match may_run {
+            true => self.setups.run(key, look, say),
+            false => Ok(()),
+        };
+        self.setups.runner.rest();
+        let Err(error) = ran else {
+            return Ok(None);
+        };
+        self.log
+            .say(format!("the steps of {key} could not be taken: {error}"));
+        Ok(Some(format!(
+            "Its steps could not be taken to the end, so what they made may be missing: {error}"
+        )))
+    }
+
+    fn put(&self, look: &Look, trouble: Option<String>, say: Say<'_>) -> Result<GalleryAnswer> {
         let key = &look.entry.key;
         say("Installing");
         let before = self.state.read()?.installed.get(key).cloned();
@@ -305,7 +377,7 @@ impl Gallery {
             })?;
             Ok((is_loaded, decided))
         });
-        let (is_loaded, decided) = match put {
+        let ((is_loaded, decided), mut more) = match put {
             Ok(put) => put,
             Err(error) => {
                 if self.record(key)?.is_none() {
@@ -315,11 +387,18 @@ impl Gallery {
             }
         };
         self.make_room(&decided, look);
-        let notes = if is_loaded {
+        let mut notes = if is_loaded {
             self.settle(key)
         } else {
             vec!["It is installed, but stopped, so nothing of it runs.".to_owned()]
         };
+        notes.extend(trouble);
+        notes.append(&mut more);
+        if is_loaded && !self.asked(look, &decided)?.changes.is_empty() {
+            let more = "A script of it wants to change files of yours. Nothing was changed; \
+                        its details show the difference, and installing it again asks for it.";
+            notes.push(more.to_owned());
+        }
         self.done(key, notes)
     }
 
@@ -331,24 +410,25 @@ impl Gallery {
         look: &Look,
         may_run: &dyn Fn(&Decided) -> Result<bool>,
         rest: impl FnOnce(bool) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<(T, Vec<String>)> {
         for _ in 0..MOST_TRIES {
             let ready = if may_run(&self.state.read()?)? {
-                let home = &self.home;
-                Some(home.stage(&look.plan, &self.reader.shipped, Docking::Never)?)
+                let made = self.setups.made(&look.entry.key, look);
+                let (home, shipped) = (&self.home, &self.reader.shipped);
+                Some(home.stage(&look.plan, shipped, Docking::Never, &made)?)
             } else {
                 None
             };
             let _hands = self.hands();
             let is_wanted = may_run(&self.state.read()?)?;
-            let is_done = match &ready {
+            let notes = match &ready {
                 Some(ready) if is_wanted => self.write(look, ready)?,
                 // It was started meanwhile.
-                None if is_wanted => false,
-                _ => true,
+                None if is_wanted => None,
+                _ => Some(Vec::new()),
             };
-            if is_done {
-                return rest(is_wanted);
+            if let Some(notes) = notes {
+                return Ok((rest(is_wanted)?, notes));
             }
         }
         Err(yebisu_gallery::Error::Restless.into())
@@ -356,16 +436,26 @@ impl Gallery {
 
     /// Puts what was made ready into the app home; not if that changed meanwhile.
     /// Code that runs already is ended first, so that old and new never run side by
-    /// side.
-    fn write(&self, look: &Look, ready: &Staged) -> Result<bool> {
-        let write = || self.home.put(ready);
-        let has_old = self.home.records()?.contains_key(&look.entry.key);
-        let written = if has_old {
-            self.window.hold(write)?
-        } else {
-            write()?
+    /// side. Returns what the person should know.
+    fn write(&self, look: &Look, ready: &Staged) -> Result<Option<Vec<String>>> {
+        let key = &look.entry.key;
+        let write = || -> Result<Option<Vec<String>>> {
+            let Some(record) = self.home.put(ready)? else {
+                return Ok(None);
+            };
+            let mut notes = self.setups.undo(key)?;
+            let decided = self.state.read()?;
+            let allowed = decided.changes.get(key).cloned().unwrap_or_default();
+            notes.extend(self.setups.apply(key, look, &record, &allowed)?);
+            Ok(Some(notes))
         };
-        Ok(written.is_some())
+        let has_old = self.home.records()?.contains_key(key);
+        // Python packages are found through a variable of the window.
+        if has_old || self.setups.has_python(key) {
+            self.window.hold(write)
+        } else {
+            write()
+        }
     }
 
     /// After an update that failed: what was there before, or nothing.
@@ -398,7 +488,7 @@ impl Gallery {
             }
             Ok(true)
         };
-        self.bring_in(&look, &may_run, |_| Ok(()))
+        self.bring_in(&look, &may_run, |_| Ok(())).map(drop)
     }
 
     fn look_again(&self, key: &str, installed: &Installed, say: Say<'_>) -> Result<Look> {
@@ -581,7 +671,7 @@ impl Gallery {
 
     /// Takes the entries' files out of the app while nothing of them runs; with
     /// `is_all` every other mod too that Herdr does not bring itself.
-    fn take_out(&self, keys: &[String], is_all: bool) -> Result<()> {
+    fn take_out(&self, keys: &[String], is_all: bool) -> Result<Vec<String>> {
         let mut has_code = is_all;
         // A window that does not answer is ended as it is.
         let mut answers = true;
@@ -596,14 +686,16 @@ impl Gallery {
             // One that a mod wrote can show what it wrote too.
             let _ = self.show_shipped();
         }
-        let take = || -> Result<()> {
+        let take = || -> Result<Vec<String>> {
+            let mut notes = Vec::new();
             for key in keys {
                 self.home.remove(key)?;
+                notes.append(&mut self.setups.undo(key)?);
             }
             if is_all {
                 self.sort_others(true)?;
             }
-            Ok(())
+            Ok(notes)
         };
         if has_code {
             self.window.hold(take)
@@ -614,6 +706,7 @@ impl Gallery {
 
     fn remove(&self, key: &str, say: Say<'_>) -> Result<GalleryAnswer> {
         say("Removing");
+        self.setups.runner.end(Some(key));
         let hands = self.hands();
         let record = self.record(key)?;
         if record.is_none() && !self.state.read()?.installed.contains_key(key) {
@@ -622,19 +715,22 @@ impl Gallery {
         self.state.change(|decided| {
             decided.installed.remove(key);
             decided.approved.remove(key);
+            decided.changes.remove(key);
         })?;
-        self.take_out(&[key.to_owned()], false)?;
+        let mut notes = self.take_out(&[key.to_owned()], false)?;
+        self.setups.forget(key, notes.is_empty())?;
         drop(hands);
         let mods = record.iter().flat_map(|record| record.mods.values());
-        let kept: Vec<String> = mods
-            .filter_map(|one| self.home.data(&one.to))
-            .map(|folder| format!("What it saved stays in {}.", folder.display()))
-            .collect();
-        self.done(key, kept)
+        notes.extend(
+            mods.filter_map(|one| self.home.data(&one.to))
+                .map(|folder| format!("What it saved stays in {}.", folder.display())),
+        );
+        self.done(key, notes)
     }
 
     fn stop(&self, key: &str, say: Say<'_>) -> Result<GalleryAnswer> {
         say("Stopping");
+        self.setups.runner.end(Some(key));
         let hands = self.hands();
         if !self.state.read()?.installed.contains_key(key) {
             return Err(refused("It is not installed."));
@@ -644,13 +740,14 @@ impl Gallery {
                 one.stopped = true;
             }
         })?;
-        self.take_out(&[key.to_owned()], false)?;
+        let notes = self.take_out(&[key.to_owned()], false)?;
         drop(hands);
-        self.done(key, Vec::new())
+        self.done(key, notes)
     }
 
     fn stop_all(&self, say: Say<'_>) -> Result<GalleryAnswer> {
         say("Stopping");
+        self.setups.runner.end(None);
         let _hands = self.hands();
         self.state.change(|decided| decided.stopped = true)?;
         let keys: Vec<String> = self.home.records()?.into_keys().collect();
@@ -679,7 +776,7 @@ impl Gallery {
             }
             Ok(!decided.stopped)
         };
-        let is_loaded = self.bring_in(&look, &may_run, |is_loaded| {
+        let (is_loaded, mut more) = self.bring_in(&look, &may_run, |is_loaded| {
             // Last, so that it stays stopped if its files cannot be written.
             self.state.change(|decided| {
                 if let Some(one) = decided.installed.get_mut(key) {
@@ -688,11 +785,12 @@ impl Gallery {
             })?;
             Ok(is_loaded)
         })?;
-        let notes = if is_loaded {
+        let mut notes = if is_loaded {
             self.settle(key)
         } else {
             vec!["The whole gallery is stopped, so nothing of it runs yet.".to_owned()]
         };
+        notes.append(&mut more);
         self.done(key, notes)
     }
 

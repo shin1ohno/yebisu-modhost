@@ -9,12 +9,15 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use sha2::{Digest, Sha256};
 use yebisu_gallery::{
     content::content_hash,
     index::{Cache, Curl, Fetch, Listed, Listing, Local, OFFICIAL},
     licence::licence,
+    packages::for_host,
     place::{Entry, Index, Plan, Planner, Shipped, text::within},
-    scan::{Findings, scan_plan},
+    scan::{Findings, code_of, scan_plan},
+    setup::{self, Setup, Work},
     store::{Checkout, Checkouts, GITHUB, Store},
     tools::{Programs, Tool, wanted},
 };
@@ -53,6 +56,8 @@ pub struct Look {
     /// The commits of the other repositories in the plan.
     pub others: BTreeMap<String, String>,
     pub root: PathBuf,
+    /// What it needs beside its files.
+    pub setup: Setup,
 }
 
 /// What it tells beside the plan.
@@ -60,6 +65,12 @@ pub struct Findable {
     pub findings: Findings,
     pub tools: Vec<Tool>,
     pub licence: String,
+}
+
+/// One hash for the files and the steps.
+fn shorter_hash(files: &str, steps: &str) -> String {
+    let hash = Sha256::digest(format!("{files} {steps}"));
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn address(variable: &str, usual: &str) -> String {
@@ -204,13 +215,18 @@ impl Reader {
             .filter_map(|folder| folder.repository.as_ref())
             .collect();
         others.retain(|name, _| used.contains(name));
-        let hash = content_hash(&plan)?;
+        let setup = within(FIND_TIME, || setup::find(&plan, &root, &entry.repository))?;
+        let mut hash = content_hash(&plan)?;
+        if !setup.steps.is_empty() {
+            hash = shorter_hash(&hash, &setup.hash());
+        }
         Ok(Look {
             entry,
             plan,
             hash,
             others,
             root,
+            setup,
         })
     }
 
@@ -234,9 +250,17 @@ impl Reader {
             .values()
             .map(|folder| folder.folder.as_path())
             .collect();
+        let tools = wanted(&look.root, &look.plan.base, &folders, &self.programs);
+        let is_provided = |name: &str| {
+            look.setup.steps.iter().any(|step| match &step.work {
+                Work::Run { provides, .. } => provides.iter().any(|other| other == name),
+                _ => false,
+            })
+        };
+        let code = code_of(&look.plan);
         Findable {
             findings: scan_plan(&look.plan),
-            tools: wanted(&look.root, &look.plan.base, &folders, &self.programs),
+            tools: for_host(tools, &code, &is_provided, &self.programs),
             licence: licence(&look.root, &look.plan.base),
         }
     }

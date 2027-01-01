@@ -1,13 +1,20 @@
 //! Every pattern of the crate can be read by the engine. One that is too large or
 //! badly written would match nothing, and nobody would hear of it.
 
-use crate::{licence, place, scan, tools};
+use crate::{licence, packages, place, scan, setup, tools};
 
 #[test]
 fn no_pattern_is_broken() {
     let modules = [
         ("licence", licence::broken_patterns()),
+        ("packages", packages::broken_patterns()),
         ("scan", scan::broken_patterns()),
+        ("setup by hand", setup::by_hand::broken_patterns()),
+        ("setup order", setup::order::broken_patterns()),
+        ("setup people", setup::people::broken_patterns()),
+        ("setup programs", setup::programs::broken_patterns()),
+        ("setup settings", setup::settings::broken_patterns()),
+        ("setup told", setup::told::broken_patterns()),
         ("tools", tools::broken_patterns()),
         ("beside", place::beside::broken_patterns()),
         ("borrow", place::borrow::broken_patterns()),

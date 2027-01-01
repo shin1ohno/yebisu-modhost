@@ -3,6 +3,7 @@
 use std::{
     fs::{self, File},
     io::{Read, Write},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -22,13 +23,17 @@ pub fn beside(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Writes the whole file in one step.
+/// Writes the whole file in one step. One that is there keeps who may read it.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let fresh = beside(path);
+    let before = fs::metadata(path).ok().map(|about| about.permissions());
     let written = File::create_new(&fresh).and_then(|mut file| {
+        if let Some(before) = before {
+            file.set_permissions(before)?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&fresh, path)
@@ -77,10 +82,17 @@ pub fn read_start(path: &Path, most: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Removes a file or a folder with everything in it; nothing there is fine.
+/// Removes a file or a folder with everything in it; nothing there is fine. Folders
+/// that nobody may write to, as Go keeps what it downloaded, are opened for it.
 pub fn remove(path: &Path) -> Result<()> {
     let removed = match fs::symlink_metadata(path) {
-        Ok(about) if about.is_dir() => fs::remove_dir_all(path),
+        Ok(about) if about.is_dir() => match fs::remove_dir_all(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                open_up(path)?;
+                fs::remove_dir_all(path)
+            }
+            other => other,
+        },
         Ok(_) => fs::remove_file(path),
         Err(error) => Err(error),
     };
@@ -88,6 +100,39 @@ pub fn remove(path: &Path) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         other => Ok(other?),
     }
+}
+
+/// Lets the owner change a folder and those below it. Links are not followed.
+fn open_up(folder: &Path) -> Result<()> {
+    let mode = fs::symlink_metadata(folder)?.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700))?;
+    }
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            open_up(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies a folder with everything in it, links as links.
+pub fn copy_all(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (kind, path) = (entry.file_type()?, entry.path());
+        let to = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_all(&path, &to)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&path)?, to)?;
+        } else if kind.is_file() {
+            fs::copy(path, to)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether two files, or two folders with everything in them, are the same. A link

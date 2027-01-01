@@ -29,10 +29,10 @@ sha2.workspace = true
 signal-hook = "0.3"
 thiserror = "2"
 yebisu-gallery = { path = "../yebisu-gallery" }
-yebisu-scene-wire = { git = "https://github.com/shin1ohno/yebisu", rev = "78713a13a4212455c90193fe4cb7f283be031d76" }
+yebisu-scene-wire = { git = "https://github.com/shin1ohno/yebisu", rev = "e1506d81b7685b694d18e1a012bfc2f39ded1f07" }
 # keep-sorted end
 
 [dev-dependencies]
 tempfile = "3"
 # The iPad's own end of the link, for tests/ipad.rs.
-yebisu-scene-client = { git = "https://github.com/shin1ohno/yebisu", rev = "78713a13a4212455c90193fe4cb7f283be031d76" }
+yebisu-scene-client = { git = "https://github.com/shin1ohno/yebisu", rev = "e1506d81b7685b694d18e1a012bfc2f39ded1f07" }

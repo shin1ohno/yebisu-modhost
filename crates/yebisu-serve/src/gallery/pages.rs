@@ -41,8 +41,21 @@ fn facts(facts: &mut GalleryFacts, most: usize) {
         &mut facts.hosts,
         &mut facts.others,
         &mut facts.notes,
+        &mut facts.yours,
+        &mut facts.left_out,
     ] {
         rows(all, most);
+    }
+    for step in &mut facts.steps {
+        for text in [
+            &mut step.title,
+            &mut step.why,
+            &mut step.outcome,
+            &mut step.difference,
+        ] {
+            *text = shorten(text, most);
+        }
+        // What is not shown whole cannot be approved, so a command stays as it is.
     }
     // A command that is cut must not look whole: it ends with an ellipsis.
     for tool in &mut facts.tools {

@@ -20,7 +20,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use stage::{MOST_TRIES, Staged};
+pub use stage::{MOST_TRIES, Made, Staged};
 
 use crate::{
     Result,
