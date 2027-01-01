@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use yebisu_scene_wire::{
-    Area, FrameDecoder, MessageType, Notes, Op, Paint, Rect, Rgba, Update, limits::MAX_MASKS,
+    Area, FrameDecoder, MessageType, Notes, Op, Paint, Rect, Rgba, Update,
+    limits::{MAX_MASKS, MAX_UNACKNOWLEDGED},
     read_message,
 };
 
@@ -112,11 +113,12 @@ impl Link {
 }
 
 #[test]
-fn at_most_two_frames_are_on_their_way() -> Outcome {
+fn only_a_few_frames_are_on_their_way() -> Outcome {
     let mut link = Link::new()?;
-    assert_eq!(link.show(shot(3, 1))?.0, [(1, 3)]);
-    assert!(link.teller.is_ready());
-    assert_eq!(link.show(shot(3, 2))?.0, [(2, 3)]);
+    for frame in 1..=MAX_UNACKNOWLEDGED as u32 {
+        assert!(link.teller.is_ready());
+        assert_eq!(link.show(shot(3, frame as u8))?.0, [(frame, 3)]);
+    }
     assert!(!link.teller.is_ready());
     link.acknowledge(1)?;
     assert!(link.teller.is_ready());
@@ -183,22 +185,46 @@ fn a_scene_above_a_limit_loses_its_top_and_not_the_link() -> Outcome {
     Ok(())
 }
 
+/// `error` says that the window has stopped, so nothing else may say it.
 #[test]
-fn a_message_that_is_too_long_becomes_an_apology() -> Outcome {
+fn what_is_too_long_is_told_short() -> Outcome {
+    let long = "x".repeat(70_000);
     let mut link = Link::new()?;
-    let mut work = Work::default();
-    for text in ["x".repeat(70_000), "short".to_owned()] {
-        let copy = HostControl::ClipboardWrite { text };
-        work.items.push_back(Item::Control(Box::new(copy)));
-    }
-    let (_, controls) = link.tell(work)?;
-    let [
-        HostControl::Error { .. },
-        HostControl::ClipboardWrite { text },
-    ] = controls.as_slice()
-    else {
-        return Err("not two messages".into());
+    let mut told = |control: HostControl| -> Outcome<HostControl> {
+        let mut work = Work::default();
+        work.items.push_back(Item::Control(Box::new(control)));
+        let (frames, controls) = link.tell(work)?;
+        assert!(frames.is_empty());
+        let [control] = controls.as_slice() else {
+            return Err(format!("{} messages", controls.len()).into());
+        };
+        Ok(control.clone())
     };
-    assert_eq!(text, "short");
+    let notice = told(HostControl::OpenUrl { url: long.clone() })?;
+    assert!(matches!(&notice, HostControl::Notify { body, .. } if body.contains("address")));
+    let (tag, title, body) = ("7".to_owned(), "Built".to_owned(), long.clone());
+    let notice = told(HostControl::Notify { tag, title, body })?;
+    assert!(matches!(
+        &notice,
+        HostControl::Notify { tag, title, body }
+            if tag == "7" && title.starts_with("Built") && body.starts_with("xxx") && body.len() < 2000
+    ));
+    // It costs itself only.
+    let text = "short".to_owned();
+    let copy = HostControl::ClipboardWrite { text };
+    assert_eq!(told(copy.clone())?, copy);
+    let window = told(HostControl::Window {
+        win: 1,
+        title: long,
+        main: true,
+    })?;
+    assert!(matches!(
+        window,
+        HostControl::Window {
+            win: 1,
+            main: true,
+            ..
+        }
+    ));
     Ok(())
 }

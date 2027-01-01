@@ -56,8 +56,6 @@ pub(crate) struct Inner {
     pub shared: Rc<Shared>,
     /// As large as the client; other windows keep their own size.
     pub fills: bool,
-    /// The client shows it, unless something covers it.
-    pub shown: Cell<bool>,
     /// What the client was told: whether this is the main window.
     pub announced: Cell<Option<bool>>,
     /// Nothing covers it. That does not mean that someone looks.
@@ -290,7 +288,6 @@ impl RemoteWindow {
             id: shared.next_window(),
             handle,
             fills,
-            shown: Cell::new(true),
             announced: Cell::default(),
             visible: Cell::default(),
             watched: Cell::default(),
@@ -454,7 +451,11 @@ impl PlatformWindow for RemoteWindow {
             return;
         }
         title.clone_into(&mut self.0.title.borrow_mut());
-        if let Some(main) = self.0.announced.take() {
+        // One that lies below another is announced when it comes up again: to
+        // name it now would bring it to the front at the client.
+        if let Some(main) = self.0.announced.take()
+            && self.0.visible.get()
+        {
             self.0.announce(main);
         }
     }

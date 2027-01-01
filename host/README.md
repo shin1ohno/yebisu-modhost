@@ -123,6 +123,9 @@ the app notifies meanwhile waits for the next client. Measured on a four-core Li
 host over 60 s: Herdr's first screen takes 0.43% of a core with a client and 0.38% without
 one; with four mods of the gallery it was 1.4% and 1.1 to 1.2%.
 
+**Whether a client is there** the window does not judge: at the other end of its socket is
+`serve`, which ends when it ends and knows what the line to the person's device takes.
+
 **Programs of mods** run with a lower priority than the window (`nice` 10), because Herdr
 gives a view 50 ms by the clock to draw and shows "This view could not be rendered" when
 it takes longer. `fork` does it for every program a mod starts and for what these start in

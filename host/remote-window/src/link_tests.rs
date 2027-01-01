@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use yebisu_scene_wire::{
     Frame, FrameDecoder, Notes, Op, Paint, Rect, ResyncReason, Rgba, Scene, Update,
+    limits::MAX_UNACKNOWLEDGED,
 };
 
 use super::*;
@@ -191,19 +192,22 @@ fn a_client_attaches_paints_and_leaves() -> Outcome {
     let frame = peer.frame()?;
     assert_eq!((frame.id, frame.scene.ops.len()), (1, 1));
 
-    // Two on their way, then only the newest once there is room.
-    for shade in 2..=5 {
+    // A few on their way, then only the newest once there is room.
+    let most = MAX_UNACKNOWLEDGED as u8;
+    for shade in 2..=most + 3 {
         host.show(client.link, shade);
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(peer.frame()?.id, 2);
-    peer.send_message(&ClientMessage::Ack(2))?;
+    for id in 2..=u32::from(most) {
+        assert_eq!(peer.frame()?.id, id);
+    }
+    peer.send_message(&ClientMessage::Ack(most.into()))?;
     let frame = peer.frame()?;
     let red = |frame: &Frame| match frame.scene.ops.first().map(|op| op.paint) {
         Some(Paint::Fill { color, .. }) => color.r,
         _ => 0,
     };
-    assert_eq!((frame.id, red(&frame)), (3, 5));
+    assert_eq!((frame.id, red(&frame)), (u32::from(most) + 1, most + 3));
 
     peer.send(ClientControl::Ping { n: 9 })?;
     assert_eq!(peer.control()?, HostControl::Pong { n: 9 });

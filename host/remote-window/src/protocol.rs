@@ -12,6 +12,8 @@ use crate::{
 
 /// How often a scene above a limit is cut in half before it is given up.
 const MAX_CUTS: usize = 8;
+/// Characters of a text that did not fit.
+const MAX_SHORT: usize = 1000;
 
 /// One way of telling a client about windows.
 pub(crate) trait Protocol: Send {
@@ -122,18 +124,48 @@ impl Teller {
         Ok(())
     }
 
-    /// A message that cannot be sent costs itself, not the link.
+    /// A message that cannot be sent costs itself, not the link. It is no
+    /// `error` either: that says that the window has stopped.
     fn control(&mut self, control: &HostControl, bytes: &mut Vec<u8>) -> Result<()> {
         let start = bytes.len();
-        match self.protocol.control(control, bytes) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                bytes.truncate(start);
-                log::warn!("remote window: a message was left out: {error}");
-                let text = "The host had a message that is too long to send.".to_owned();
-                self.protocol.control(&HostControl::Error { text }, bytes)
+        let Err(error) = self.protocol.control(control, bytes) else {
+            return Ok(());
+        };
+        bytes.truncate(start);
+        log::warn!("remote window: a message is too long: {error}");
+        self.protocol.control(&shortened(control), bytes)
+    }
+}
+
+/// What is told in the place of a message that does not fit.
+fn shortened(control: &HostControl) -> HostControl {
+    let cut = |text: &str| {
+        let mut short: String = text.chars().take(MAX_SHORT).collect();
+        short.push('…');
+        short
+    };
+    match control {
+        HostControl::Window { win, title, main } => HostControl::Window {
+            win: *win,
+            title: cut(title),
+            main: *main,
+        },
+        HostControl::Notify { tag, title, body } if tag.len() <= MAX_SHORT => HostControl::Notify {
+            tag: tag.clone(),
+            title: cut(title),
+            body: cut(body),
+        },
+        _ => HostControl::Notify {
+            tag: String::new(),
+            title: "Too long to send".to_owned(),
+            body: match control {
+                HostControl::OpenUrl { .. } => {
+                    "The host wanted to open an address that is too long."
+                }
+                _ => "The host had a message that is too long.",
             }
-        }
+            .to_owned(),
+        },
     }
 }
 

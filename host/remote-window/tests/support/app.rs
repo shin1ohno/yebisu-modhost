@@ -75,7 +75,7 @@ impl Main {
             kind,
             ..WindowOptions::default()
         };
-        let other = cx.open_window(options, |_, cx| cx.new(|_| Other { taps: 0 }));
+        let other = cx.open_window(options, |_, cx| cx.new(|_| Other { taps: 0, turns: 0 }));
         self.other = other.ok().map(Into::into);
     }
 
@@ -320,11 +320,17 @@ impl Render for Tip {
 
 struct Other {
     taps: usize,
+    /// Moves from the first tap on.
+    turns: usize,
 }
 
 impl Render for Other {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
+        if self.taps > 0 {
+            self.turns += 1;
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         div()
             .size_full()
             .flex()
@@ -333,6 +339,7 @@ impl Render for Other {
             .text_color(rgb(0x00ff_ffff))
             .child(format!("other {}x{}", size.width, size.height))
             .child(format!("other taps {}", self.taps))
+            .child(format!("other turn {}", self.turns))
             .child(
                 button("tap the other").on_click(cx.listener(|this, _, _, cx| {
                     this.taps += 1;

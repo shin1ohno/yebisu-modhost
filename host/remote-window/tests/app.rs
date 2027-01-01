@@ -10,6 +10,7 @@ use std::time::Duration;
 use support::{Client, Host, Outcome};
 use yebisu_scene_wire::{
     ClientControl, HostControl, Kinds, Mods, Paint, Phase, Pick, ResyncReason, Viewport,
+    limits::MAX_UNACKNOWLEDGED,
 };
 
 /// Not a test: the process that [`Host::start`] runs.
@@ -445,14 +446,79 @@ fn pictures_wait_for_a_slow_client() -> Outcome {
         .map(|frame| frame.id)
         .max()
         .unwrap_or(0);
-    // Two may be on their way, whatever the app does meanwhile.
-    assert!(newest <= last + 2, "{newest} after {last}");
+    // A few may be on their way, whatever the app does meanwhile.
+    let most = MAX_UNACKNOWLEDGED as u32;
+    assert!(newest <= last + most, "{newest} after {last}");
     // The client lost everything: the picture comes again, whole.
     let resync = client.decoder.resync(ResyncReason::LostState)?;
     client.frames.clear();
     client.acknowledges = true;
     client.raw(&resync)?;
     client.wait_for("tap me")
+}
+
+/// Two windows that move all the time, and a client that lets one picture go at
+/// a time.
+#[test]
+fn windows_take_turns() -> Outcome {
+    let (_host, mut client) = start("turns")?;
+    client.tap("spin")?;
+    client.tap("popup")?;
+    client.wait_for("tap the other")?;
+    client.tap("tap the other")?;
+    client.wait_for("other turn 1")?;
+    client.acknowledges = false;
+    client.until("as many as may be on their way", |client| {
+        client.unsaid.len() == MAX_UNACKNOWLEDGED
+    })?;
+    let windows: Vec<u32> = client.windows.iter().map(|(window, _)| *window).collect();
+    let mut pictures = vec![0; windows.len()];
+    for _ in 0..40 {
+        let bytes = client.unsaid.pop_front().ok_or("no picture came")?;
+        client.raw(&bytes)?;
+        client.until("the next picture", |client| {
+            client.unsaid.len() == MAX_UNACKNOWLEDGED
+        })?;
+        let shown = client.frames.last().map(|frame| frame.scene.window);
+        for (window, count) in windows.iter().zip(&mut pictures) {
+            *count += usize::from(shown == Some(*window));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let least = pictures.iter().min();
+    assert!(least >= Some(&10), "{pictures:?} pictures");
+    Ok(())
+}
+
+/// The person looks at the client or not, whichever window is in front.
+#[test]
+fn a_window_that_was_covered_in_the_background_is_painted_again() -> Outcome {
+    let (_host, mut client) = start("covered")?;
+    let first = client.front();
+    client.send(ClientControl::Visible {
+        win: first,
+        on: false,
+    })?;
+    client.quiet(1)?;
+    let before = client.frames.clone();
+    client.tap("window")?;
+    client.quiet(2)?;
+    std::thread::sleep(Duration::from_millis(200));
+    client.quiet(3)?;
+    // Nobody looks at the new one either.
+    assert_eq!(client.frames, before);
+    client.send(ClientControl::Visible {
+        win: client.front(),
+        on: true,
+    })?;
+    client.wait_for("other 800pxx600px")?;
+    client.tap("close")?;
+    client.until("the first window again", |client| {
+        client.windows == [(first, true)]
+    })?;
+    client.wait_for("active true")?;
+    client.tap("tap me")?;
+    client.wait_for("taps 1")
 }
 
 #[test]

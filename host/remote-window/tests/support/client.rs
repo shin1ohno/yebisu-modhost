@@ -2,6 +2,7 @@
 //! screen.
 
 use std::{
+    collections::VecDeque,
     io::{Read, Write},
     os::unix::net::UnixStream,
     path::Path,
@@ -15,7 +16,7 @@ use yebisu_scene_wire::{
 
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Less than the 15 seconds of silence after which the host hangs up.
+/// How long a step may take.
 pub const TIME: Duration = Duration::from_secs(10);
 
 pub struct Client {
@@ -26,6 +27,8 @@ pub struct Client {
     pub frames: Vec<Frame>,
     pub heard: Vec<HostControl>,
     pub acknowledges: bool,
+    /// What it would say if it did.
+    pub unsaid: VecDeque<Vec<u8>>,
     pub counts: Counts,
 }
 
@@ -59,6 +62,7 @@ impl Client {
             frames: Vec::new(),
             heard: Vec::new(),
             acknowledges: true,
+            unsaid: VecDeque::new(),
             counts: Counts::default(),
         };
         client.send(ClientControl::Hello {
@@ -98,9 +102,11 @@ impl Client {
             Update::Frame(frame) => {
                 self.counts.frames += 1;
                 self.counts.largest_frame = self.counts.largest_frame.max(bytes);
+                let bytes = self.decoder.acknowledgement(&frame)?;
                 if self.acknowledges {
-                    let bytes = self.decoder.acknowledgement(&frame)?;
                     self.stream.write_all(&bytes)?;
+                } else {
+                    self.unsaid.push_back(bytes);
                 }
                 self.frames
                     .retain(|old| old.scene.window != frame.scene.window);

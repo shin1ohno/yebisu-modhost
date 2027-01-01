@@ -54,6 +54,9 @@ pub(crate) struct Shared {
     /// Bottom to top.
     windows: RefCell<Vec<Weak<Inner>>>,
     client: Cell<Option<Client>>,
+    /// The client is on a screen. It says so for all windows at once, those that
+    /// open or come to the front later too.
+    is_looking: Cell<bool>,
     /// Stays when the client leaves: windows keep their size.
     viewport: Cell<Viewport>,
     dark: Cell<bool>,
@@ -73,6 +76,7 @@ impl Shared {
             on_notification: RefCell::default(),
             windows: RefCell::default(),
             client: Cell::default(),
+            is_looking: Cell::new(true),
             viewport: Cell::new(FIRST_VIEWPORT),
             dark: Cell::new(true),
             cursor: RefCell::default(),
@@ -212,12 +216,12 @@ impl Shared {
         let windows = self.windows();
         let main = self.main().map(|main| main.id);
         let first = windows.iter().position(|window| Some(window.id) == main);
-        let attached = self.is_attached();
+        let is_seen = self.is_attached() && self.is_looking.get();
         let front = windows.last().map(|front| front.id);
         // Leaving first, so that two windows never have the keyboard.
         for (at, window) in windows.iter().enumerate() {
             let covered = Some(at) < first;
-            let watched = attached && window.shown.get() && !covered;
+            let watched = is_seen && !covered;
             if !watched || Some(window.id) != front {
                 window.set_active(false);
             }
@@ -231,7 +235,7 @@ impl Shared {
         let first = first.unwrap_or(0);
         for window in windows.iter().skip(first) {
             window.set_visible(true);
-            if attached && window.shown.get() {
+            if is_seen {
                 window.announce(Some(window.id) == main);
                 window.set_watched(true);
                 if Some(window.id) == front {
@@ -271,9 +275,9 @@ impl Shared {
         for window in self.windows() {
             // Another client may have left in the middle of a drag.
             window.let_go();
-            window.shown.set(true);
             window.announced.set(None);
         }
+        self.is_looking.set(true);
         self.client.set(Some(client));
         self.set_dark(client.dark);
         self.resize(client.viewport);
@@ -304,15 +308,14 @@ impl Shared {
     fn control(self: &Rc<Self>, control: ClientControl) {
         match control {
             ClientControl::Appearance { dark, .. } => self.set_dark(dark),
-            ClientControl::Visible { win, on } => {
-                if let Some(window) = self.window(win) {
-                    window.shown.set(on);
-                    if !on {
-                        window.let_go();
-                    }
-                    self.arrange();
-                    window.want_picture();
+            ClientControl::Visible { on, .. } => {
+                self.is_looking.set(on);
+                let windows = self.windows();
+                if !on {
+                    windows.iter().for_each(|window| window.let_go());
                 }
+                self.arrange();
+                windows.iter().for_each(|window| window.want_picture());
             }
             ClientControl::Picked { id, paths } => self.pickers.picked(id, paths),
             ClientControl::Browse { id, path, offset } => self.pickers.browse(id, path, offset),
@@ -338,7 +341,11 @@ impl Shared {
             self.arrange();
         }
         let mut wait: Option<Duration> = None;
-        for window in self.windows() {
+        // Only so many pictures may be on their way. The window that has waited
+        // longest goes first, or one that moves all the time would take them all.
+        let mut windows = self.windows();
+        windows.sort_by_key(|window| window.last_frame.get());
+        for window in windows {
             if !window.dirty.get() || !window.visible.get() {
                 continue;
             }

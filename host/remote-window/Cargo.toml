@@ -29,7 +29,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 uuid = "1"
-yebisu-scene-wire = { git = "https://github.com/shin1ohno/yebisu", rev = "a6bdf7d2f07f079f85d1200644c4c633682c82b7" }
+yebisu-scene-wire = { git = "https://github.com/shin1ohno/yebisu", rev = "78713a13a4212455c90193fe4cb7f283be031d76" }
 # keep-sorted end
 
 [target.'cfg(target_os = "macos")'.dependencies]

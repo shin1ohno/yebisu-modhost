@@ -39,9 +39,7 @@ const MAX_STRANGERS: usize = 32;
 /// Programs of the host that wait for an answer or for the end of a sound.
 const MAX_ASKERS: usize = 64;
 const HELLO_TIME: Duration = Duration::from_secs(5);
-/// The client pings every 5 seconds.
-const SILENCE: Duration = Duration::from_secs(15);
-/// A client that takes nothing for so long is gone.
+/// A tool that takes nothing for so long is gone.
 const WRITE_TIME: Duration = Duration::from_secs(15);
 const MAX_LINE: u64 = 1 << 20;
 
@@ -353,8 +351,12 @@ impl Known {
     fn run(self, door: &Door) -> Result<()> {
         let link = door.last_link.fetch_add(1, Ordering::Relaxed) + 1;
         let is_tool = matches!(self.speech, Speech::Lines);
+        // At the other end is a program of this computer, which the system
+        // reports when it ends. Whether the person's device is still there only
+        // `serve` can tell: it knows what the line takes.
+        self.stream.set_read_timeout(None)?;
         self.stream
-            .set_read_timeout((!is_tool).then_some(SILENCE))?;
+            .set_write_timeout(is_tool.then_some(WRITE_TIME))?;
         let hello = HostControl::Hello {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             herdr: option_env!("YEBISU_HERDR_VERSION")
