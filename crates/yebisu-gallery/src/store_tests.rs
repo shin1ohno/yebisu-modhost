@@ -115,7 +115,9 @@ fn many_empty_files_are_too_large() -> Test {
         "",
     )?;
     git(&["update-ref", "HEAD", &head], "")?;
-    let fetched = store(&world).fetch("evil/bomb", &head);
+    let mut store = store(&world);
+    store.most.names = 5_000;
+    let fetched = store.fetch("evil/bomb", &head);
     assert!(matches!(fetched, Err(Error::TooLarge(_))), "{fetched:?}");
     assert_eq!(fs::read_dir(world.path("store"))?.count(), 0);
 

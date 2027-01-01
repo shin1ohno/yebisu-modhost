@@ -37,6 +37,8 @@ pub struct Store {
     root: PathBuf,
     /// The address before `/owner/repository`.
     address: String,
+    /// Of one repository.
+    most: Weight,
 }
 
 impl Store {
@@ -44,6 +46,7 @@ impl Store {
         Self {
             root,
             address: address.trim_end_matches('/').to_owned(),
+            most: MOST,
         }
     }
 
@@ -83,7 +86,7 @@ impl Store {
     fn fetch_to(&self, folder: &Path, repository: &str, commit: &str) -> Result<()> {
         fs::create_dir_all(folder)?;
         let watch = || {
-            if Weight::of(folder, MOST).is_above(MOST) {
+            if Weight::of(folder, self.most).is_above(self.most) {
                 return Err(Error::TooLarge(repository.into()));
             }
             Ok(())
