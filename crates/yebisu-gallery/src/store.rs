@@ -66,6 +66,11 @@ impl Store {
 
     /// The files of a commit. Fetches this commit alone if they are not here.
     pub fn fetch(&self, repository: &str, commit: &str) -> Result<PathBuf> {
+        self.fetch_at_most(repository, commit, self.most.bytes)
+    }
+
+    /// The same for a repository that must not be larger than this.
+    pub fn fetch_at_most(&self, repository: &str, commit: &str, bytes: u64) -> Result<PathBuf> {
         if !is_repository(repository) || !is_commit(commit) {
             return Err(Error::Index("names a repository that cannot be"));
         }
@@ -77,7 +82,7 @@ impl Store {
         fs::create_dir_all(&self.root)?;
         let fresh = disk::beside(&self.folder(&format!("incoming-{commit}")));
         let fetched = self
-            .fetch_to(&fresh, repository, commit)
+            .fetch_to(&fresh, repository, commit, bytes)
             .and_then(|()| Ok(fs::rename(&fresh, self.folder(commit))?));
         disk::remove(&fresh)?;
         // Another program may have been faster with the same commit.
@@ -87,55 +92,85 @@ impl Store {
         }
     }
 
-    fn fetch_to(&self, folder: &Path, repository: &str, commit: &str) -> Result<()> {
+    /// Git in this folder, with nothing of the person's settings: no login, no
+    /// hooks, no filters.
+    fn git(&self, folder: &Path) -> Program<'_> {
+        let files = if self.address.starts_with('/') {
+            "protocol.file.allow=always"
+        } else {
+            "protocol.file.allow=never"
+        };
+        let settings = [
+            "protocol.allow=never",
+            "protocol.https.allow=always",
+            files,
+            "credential.helper=",
+            "core.hooksPath=/dev/null",
+            "core.autocrlf=false",
+            "core.symlinks=true",
+            "gc.auto=0",
+            "http.lowSpeedLimit=1000",
+            "http.lowSpeedTime=30",
+        ];
+        Program::new("git", FETCH_TIME)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("HOME", "/nonexistent")
+            .folder(folder)
+            .args(settings.iter().flat_map(|setting| ["-c", setting]))
+    }
+
+    /// The commit that a branch or a tag of a repository names now; without a name
+    /// the newest one. Nothing if there is none.
+    pub fn resolve(&self, repository: &str, reference: Option<&str>) -> Result<Option<String>> {
+        if !is_repository(repository) {
+            return Err(Error::Index("names a repository that cannot be"));
+        }
+        let names = match reference {
+            Some(commit) if is_commit(commit) => return Ok(Some(commit.to_owned())),
+            Some(name) if !is_reference(name) => return Ok(None),
+            Some(name) => vec![
+                format!("refs/tags/{name}^{{}}"),
+                format!("refs/tags/{name}"),
+                format!("refs/heads/{name}"),
+            ],
+            None => vec!["HEAD".to_owned()],
+        };
+        fs::create_dir_all(&self.root)?;
+        let url = format!("{}/{repository}", self.address);
+        let said = self
+            .git(&self.root)
+            .args(["ls-remote", "--quiet", "--", &url])
+            .args(&names)
+            .run()?;
+        let lines = said.lines().filter_map(|line| line.split_once('\t'));
+        let lines: Vec<(&str, &str)> = lines.filter(|(commit, _)| is_commit(commit)).collect();
+        // In the order of the names: what a tag is of comes before the tag itself.
+        let hit = names.iter().find_map(|name| {
+            let mut lines = lines.iter();
+            lines.find(|(_, found)| found == name)
+        });
+        Ok(hit.map(|(commit, _)| (*commit).to_owned()))
+    }
+
+    fn fetch_to(&self, folder: &Path, repository: &str, commit: &str, bytes: u64) -> Result<()> {
+        let most = Weight { bytes, ..self.most };
         fs::create_dir_all(folder)?;
         // Lines that git prints, which only `ls-tree` does.
         let counted = Arc::new(AtomicUsize::new(0));
         let too_large = || Error::TooLarge(repository.into());
         let watch = || {
-            if counted.load(Ordering::Relaxed) > self.most.names {
+            if counted.load(Ordering::Relaxed) > most.names {
                 return Err(too_large());
             }
-            if Weight::of(folder, self.most).is_above(self.most) {
+            if Weight::of(folder, most).is_above(most) {
                 return Err(too_large());
             }
             Ok(())
         };
         let git = |args: &[&str]| {
-            // Nothing of the person's settings: no login, no hooks, no filters.
-            let plain = [
-                "-c",
-                "protocol.allow=never",
-                "-c",
-                "protocol.https.allow=always",
-                "-c",
-                if self.address.starts_with('/') {
-                    "protocol.file.allow=always"
-                } else {
-                    "protocol.file.allow=never"
-                },
-                "-c",
-                "credential.helper=",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.autocrlf=false",
-                "-c",
-                "core.symlinks=true",
-                "-c",
-                "gc.auto=0",
-                "-c",
-                "http.lowSpeedLimit=1000",
-                "-c",
-                "http.lowSpeedTime=30",
-            ];
-            Program::new("git", FETCH_TIME)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("HOME", "/nonexistent")
-                .folder(folder)
-                .args(plain)
+            self.git(folder)
                 .args(args)
                 .count(&counted)
                 .watch(&watch)
@@ -214,6 +249,16 @@ impl Store {
     }
 }
 
+/// Whether it can be the name of a branch or a tag and nothing else to git.
+fn is_reference(name: &str) -> bool {
+    let is_fine = |c: char| c.is_ascii_alphanumeric() || "._/-+".contains(c);
+    !name.is_empty()
+        && name.len() <= 200
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.chars().all(is_fine)
+        && !name.contains("..")
+}
+
 /// What a folder takes.
 #[derive(Clone, Copy, Debug, Default)]
 struct Weight {
@@ -250,13 +295,24 @@ impl Weight {
     }
 }
 
-/// The repositories of one plan, by the commits the index names.
+/// A repository of a plan at the commit it was fetched at.
+#[derive(Clone, Debug)]
+pub struct Checkout {
+    pub folder: PathBuf,
+    pub commit: String,
+}
+
+/// The repositories of one plan.
 #[derive(Default)]
-pub struct Checkouts(pub BTreeMap<String, PathBuf>);
+pub struct Checkouts(pub BTreeMap<String, Checkout>);
 
 impl Shelf for Checkouts {
     fn find(&self, repository: &str) -> Option<PathBuf> {
-        self.0.get(repository).cloned()
+        Some(self.0.get(repository)?.folder.clone())
+    }
+
+    fn commit(&self, repository: &str) -> Option<String> {
+        Some(self.0.get(repository)?.commit.clone())
     }
 }
 

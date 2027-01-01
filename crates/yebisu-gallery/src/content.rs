@@ -14,7 +14,7 @@ use crate::{
 
 /// Changes when the way the content is counted does; then everything is asked
 /// for again.
-const VERSION: &str = "yebisu-gallery 2";
+const VERSION: &str = "yebisu-gallery 3";
 
 struct Hasher(Sha256);
 
@@ -46,6 +46,11 @@ pub fn content_hash(plan: &Plan) -> Result<String> {
         for file in folder.files.files() {
             hash.file(&file.below, &file.path)?;
         }
+        for (file, source) in &folder.extra {
+            hash.field(b"over");
+            hash.field(file.as_bytes());
+            hash.field(&source.hash()?);
+        }
     }
     let mut layouts: Vec<_> = plan.layouts.iter().collect();
     layouts.sort_by_key(|(name, _)| *name);
@@ -63,6 +68,14 @@ pub fn content_hash(plan: &Plan) -> Result<String> {
         for file in files.files() {
             hash.file(&std::path::Path::new(name).join(&file.below), &file.path)?;
         }
+    }
+    for (name, file) in &plan.pictures {
+        hash.field(b"picture");
+        hash.file(name.as_ref(), file)?;
+    }
+    for (name, file) in &plan.beside {
+        hash.field(b"beside");
+        hash.file(name.as_ref(), file)?;
     }
     for (section, binds) in &plan.keys {
         hash.field(b"keys");

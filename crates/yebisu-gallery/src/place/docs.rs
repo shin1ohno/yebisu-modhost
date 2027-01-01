@@ -17,7 +17,7 @@ use super::{
     },
     names::{by_id, by_name},
     shown::tree_parts,
-    text::{Pattern, head, length, literal, patterns, strip, tail},
+    text::{Pattern, Seen, head, length, literal, patterns, strip, tail},
     words::{Place, plain, spot},
 };
 
@@ -58,6 +58,9 @@ patterns! {
     BUTTON_ROLE = r"(toggle|button|btn)$";
     SIDEBAR = r"side ?bar";
     LAST_OR_RIGHT = r"last child|right";
+    AT_THE_TOP = r"top[- ]?bar|title ?bar|header|top of";
+    RIGHT_COLUMN = r"right[- ](hand )?(side )?(side ?bar|panel|column|dock)";
+    ELSEWHERE = r"(?i)\A(?:(?:\w+[-_])?(?:header|foot|footer|button|toggle|keys|status|statusbar|worker|toast|badge|popup|dialog)(?:[-_]\w+)?)\z";
 }
 
 static VERB: LazyLock<Pattern> = LazyLock::new(|| {
@@ -90,7 +93,8 @@ fn values_in(text: &str, start: &Pattern) -> Vec<(usize, Value)> {
     let text = TRAILING.replace(text, |groups| format!(" {}", groups.text(1)));
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(found) = start.find_from(&text, at) {
+    let seen = Seen::new(&text);
+    while let Some(found) = start.find_from(&seen, at) {
         match json::read_at(&text, found.start) {
             Some((value, end)) => {
                 out.push((found.start, value));
@@ -228,9 +232,16 @@ pub fn says_replaces(docs: &str, name: &str) -> Option<Spot> {
 }
 
 /// The props the documents give the mod where they name it as a block's
-/// content: `{ "mod": "x", "props": {...} }`.
-pub fn doc_props(docs: &str, name: &str) -> Option<Dict> {
+/// content: `{ "mod": "x", "props": {...} }`. Not those of a block without size or
+/// of a floating one, not those a copy in another spot has (`others`), and not
+/// those that name another role than that of its own spot `at`: a worker's props
+/// blank the view.
+pub fn doc_props(docs: &str, name: &str, others: &[Dict], at: Option<Spot>) -> Option<Dict> {
     json_in(docs).into_iter().find_map(|(_, value)| {
+        let has_no_size = node_px(&value).is_some_and(|px| px != 0.0 && px <= 2.0);
+        if has_no_size || value.get("edge").is_some() {
+            return None;
+        }
         let shown = if json::text(&value, "mod") == Some(name) {
             &value
         } else {
@@ -243,7 +254,10 @@ pub fn doc_props(docs: &str, name: &str) -> Option<Dict> {
         let is_call = ["overlay", "target", "file"]
             .iter()
             .any(|key| props.contains_key(*key));
-        (!is_call).then(|| props.clone())
+        let mut texts = props.values().filter_map(Value::as_str);
+        let is_elsewhere =
+            !matches!(at, Some("status" | "header")) && texts.any(|text| ELSEWHERE.is_in(text));
+        (!is_call && !is_elsewhere && !others.contains(props)).then(|| props.clone())
     })
 }
 
@@ -433,8 +447,28 @@ impl Snippets<'_> {
             && let Some(name) = self.known(shown_mod(only))
         {
             let wide = node_px(value).filter(|px| *px != 0.0);
+            let own = node_px(only).filter(|px| *px != 0.0);
             let context_low = context.to_lowercase();
+            let is_column_of_one = json::text(value, "type") == Some("column")
+                && json::list(value, "children").len() == 1;
             let part = match wide {
+                // The px of a row is a height: a bar, and the block a chip in it.
+                Some(px) if px <= 80.0 && json::text(value, "type") == Some("row") => {
+                    let is_bottom = spot(context, false).is_some_and(|at| at.spot == "bottom");
+                    if AT_THE_TOP.is_in(&context_low) && !is_bottom {
+                        keep(only).with("top-bar", px)
+                    } else {
+                        Part {
+                            wide: own,
+                            ..keep(only).with("bottom", px)
+                        }
+                    }
+                }
+                // A small head in a column of its own: the code fills the rest.
+                Some(px) if px > 80.0 && own.is_some() && is_column_of_one => Part {
+                    inner: own,
+                    ..self.lone(only, wide, name, context)
+                },
                 Some(px) if px <= 80.0 && !context_low.contains("status") => {
                     let is_right = LAST_OR_RIGHT.is_in(&context_low);
                     keep(only).with(if is_right { "right" } else { "rail" }, px)
@@ -503,9 +537,20 @@ impl Snippets<'_> {
         let is_big = size.is_none_or(|px| px >= 200.0)
             && !STATUS_ROW_HERE.is_in(&tail(context, 160).to_lowercase());
         let mut at = spot(tail(context, 260), is_big).or_else(|| spot(context, is_big));
-        if at.is_some_and(|at| at.spot == "float") {
-            let is_status = size.is_some_and(|px| px < 100.0) && low.contains("status");
-            at = is_status.then(|| Place::new("bottom"));
+        if at.is_some_and(|at| ["right", "float"].contains(&at.spot))
+            && size.is_some_and(|px| px < 100.0)
+            && low.contains("status")
+        {
+            at = Some(Place::new("bottom"));
+        }
+        at = at.filter(|at| at.spot != "float");
+        // Taller than a block of the sidebar and called a right one: the px is a
+        // width.
+        if size.is_some_and(|px| px >= 280.0)
+            && RIGHT_COLUMN.is_in(head(&self.flat, 1500))
+            && at.is_none_or(|at| at.spot == "side-extra")
+        {
+            at = Some(Place::new("right"));
         }
         if at.is_none() && size.is_some_and(|px| px != 0.0 && self.is_sidebar_size(px)) {
             at = Some(Place::after_agents());

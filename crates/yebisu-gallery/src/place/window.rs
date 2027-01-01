@@ -38,9 +38,16 @@ fn holds(spot: Spot, other: Spot) -> bool {
     }
 }
 
-/// The layout with these parts in Herdr's own window.
-pub fn build(main: &Value, parts: &[Part], title: &str) -> Value {
+/// What the sidebar leaves of a landscape iPad, which is 1194 points wide.
+const WORK: f64 = 918.0;
+
+/// The layout with these parts in Herdr's own window. Like any clone it says whose
+/// `version` it is one of: mods that change layouts leave alone what does not.
+pub fn build(main: &Value, parts: &[Part], title: &str, version: Option<&str>) -> Value {
     let mut window = Window::new(main, title);
+    if let Some(version) = version {
+        window.root["cloned_from"] = json!({"name": "main", "version": version});
+    }
     let mut parts: Vec<&Part> = parts.iter().collect();
     parts.sort_by_key(|part| match part.at {
         "whole" => 0,
@@ -60,6 +67,8 @@ struct Window {
     tab_row: Option<String>,
     /// The row of status chips.
     chips: Option<String>,
+    /// The column with the terminals and what stands below them.
+    below: Option<String>,
 }
 
 /// A size out of a spot's bounds is no size of a window.
@@ -124,6 +133,7 @@ impl Window {
             used,
             tab_row: None,
             chips: None,
+            below: None,
         }
     }
 
@@ -178,6 +188,9 @@ impl Window {
             if let Some(size) = block.get("size").cloned() {
                 remove(&mut block, "size");
                 column["size"] = size;
+            }
+            if let Some(inner) = part.inner {
+                block["size"] = px(inner);
             }
             column["children"] = json!([block]);
             block = column;
@@ -297,10 +310,7 @@ impl Window {
                 let block = self.block(part, Some(size_in(size, 268.0, 24.0, 560.0)), true);
                 self.put_first(block);
             }
-            "right" => {
-                let block = self.block(part, Some(size_in(size, 320.0, 24.0, 640.0)), true);
-                self.push("work-body", block);
-            }
+            "right" => self.right(part, size_in(size, 320.0, 24.0, 520.0)),
             "top-bar" => {
                 let block = self.block(part, Some(size_in(size, 36.0, 16.0, 140.0)), true);
                 let tabs = self.tabs();
@@ -330,6 +340,25 @@ impl Window {
             "whole" => self.whole(part),
             _ => {}
         }
+    }
+
+    /// In the sheet, where a finger can drag its edge; only a narrow strip stands
+    /// outside.
+    fn right(&mut self, part: &Part, size: f64) {
+        let mut block = self.block(part, Some(size), true);
+        if size < 160.0 {
+            self.push("work-body", block);
+            return;
+        }
+        // That wide in a full landscape window, and a share of a narrower one: a
+        // fixed width leaves the terminals of an upright iPad nothing.
+        let share = size / (WORK - size);
+        block["size"] = json!({"weight": (share * 1000.0).round_ties_even() / 1000.0});
+        let bound = |key: &str, or: f64| block.get(key).and_then(Value::as_f64).unwrap_or(or);
+        let (min, max) = (bound("min", 220.0), bound("max", 900.0));
+        block["min"] = min.min(size).min(280.0).into();
+        block["max"] = max.max(900.0).into();
+        self.push("sheet", block);
     }
 
     fn header(&mut self, part: &Part) {
@@ -462,7 +491,7 @@ impl Window {
                 let row = json!({
                     "id": id, "type": "row", "size": px(size.clamp(20.0, 60.0)),
                     "resizable": false,
-                    "children": [{"id": rest, "type": "row", "children": []}],
+                    "children": [{"id": rest, "type": "block", "content": {"mod": "workspace-status"}}],
                 });
                 self.push("work", row);
                 self.chips = Some(id);
@@ -474,12 +503,27 @@ impl Window {
             }
             return;
         }
-        let block = self.block(part, Some(size.clamp(16.0, 460.0)), true);
-        if size > 60.0 {
-            self.beside("work", block, "work-body", false);
-        } else {
+        let mut block = self.block(part, Some(size.clamp(16.0, 460.0)), true);
+        if size <= 60.0 {
             self.push("work", block);
+            return;
         }
+        // Below the terminals, inside the sheet: its edge can be dragged there.
+        let column = self.below.clone().unwrap_or_else(|| {
+            let id = self.fresh(Some("gallery-main"));
+            if let Some(children) = self.children("sheet")
+                && let Some(at) = place_of(children, "main")
+            {
+                let main = children[at].take();
+                children[at] = json!({"id": id, "type": "column", "children": [main]});
+            }
+            id
+        });
+        self.below = Some(column.clone());
+        if block.get("min").is_none() {
+            block["min"] = size.min(60.0).into();
+        }
+        self.push(&column, block);
     }
 }
 

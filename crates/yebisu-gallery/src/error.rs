@@ -13,6 +13,9 @@ pub enum Error {
     /// No entry of the gallery brings so many.
     #[error("it brings {0} mods, more than this host installs at once")]
     TooMany(usize),
+    /// Its files are made so that reading them takes for ever.
+    #[error("reading its files takes too long, so this host leaves it alone")]
+    TooSlow,
     /// Something writes into the app home all the time.
     #[error("Herdr's folder changes all the time, so nothing can be installed")]
     Restless,

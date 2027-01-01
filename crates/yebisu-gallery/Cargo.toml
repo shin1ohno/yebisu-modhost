@@ -19,6 +19,7 @@ unwrap_used = "deny"
 # Lookarounds, for the rules of `place`.
 fancy-regex = "0.16.2"
 indexmap = { version = "2", features = ["serde"] }
+regex = "1"
 rustix = { version = "1", features = ["process"] }
 serde.workspace = true
 # In the order and with the digits the authors wrote.

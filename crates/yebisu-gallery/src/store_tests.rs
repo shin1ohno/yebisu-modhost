@@ -152,3 +152,27 @@ fn many_empty_files_are_too_large() -> Test {
     assert_eq!((few.names, few.bytes), (400, 400 * NAME_BYTES));
     Ok(())
 }
+
+#[test]
+fn a_branch_or_a_tag_leads_to_its_commit() -> Test {
+    let world = World::new()?;
+    let root = world.path("repositories/me/notes");
+    put(&root, "a.txt", "old")?;
+    let old = commit(&root)?;
+    let name = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+    let tag = ["tag", "-a", "v1.2", "-m", "x"];
+    git(&root, &[&name[..], &tag].concat(), "")?;
+    put(&root, "a.txt", "new")?;
+    let new = commit(&root)?;
+    let store = store(&world);
+    let of = |reference| store.resolve("me/notes", reference);
+    assert_eq!(of(None)?, Some(new.clone()));
+    assert_eq!(of(Some("main"))?, Some(new));
+    assert_eq!(of(Some("v1.2"))?, Some(old.clone()));
+    assert_eq!(of(Some(&old))?, Some(old.clone()));
+    for nothing in ["v1", "--upload-pack=x", "a b", "../x"] {
+        assert_eq!(of(Some(nothing))?, None, "{nothing}");
+    }
+    assert!(store.resolve("me/../notes", None).is_err());
+    Ok(())
+}

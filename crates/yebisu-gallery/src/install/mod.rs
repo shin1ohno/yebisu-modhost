@@ -18,6 +18,7 @@ use std::{
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub use stage::{MOST_TRIES, Staged};
 
@@ -45,6 +46,10 @@ pub struct Record {
     pub assets: Vec<String>,
     /// Section and chord.
     pub keys: Vec<(String, String)>,
+    /// Keys of Herdr's in a terminal that step aside: the chord, what it did and
+    /// what it does now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lent: Vec<(String, Value, Value)>,
     /// The ways to open it, the best first.
     pub entries: Vec<Opener>,
     pub notes: Vec<String>,
@@ -62,6 +67,11 @@ pub struct InstalledMod {
     /// says and only its own entry can use it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rewritten: bool,
+    /// The other repository it came from, and the commit of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// A command of the app that shows an entry.
@@ -75,6 +85,9 @@ pub struct Opener {
     pub of: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The layout that has to show first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
 }
 
 pub type Records = IndexMap<String, Record>;
@@ -246,6 +259,7 @@ impl Home {
         if let Some(record) = records.get_mut(id) {
             keys::remove(&self.keys_file(), record)?;
             record.keys.clear();
+            record.lent.clear();
             self.keep(&records)?;
         }
         Ok(())

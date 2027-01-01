@@ -6,11 +6,11 @@ use super::{
     code::{CONFIRMED, Copy, Prints, by_code, confirms, layout_id},
     docs::{as_pane, doc_props, draws_nothing, flow, in_panel_stack, root_field, says_replaces},
     files::{Reader, Shown},
-    json::{Dict, is_true, number, text},
+    json::{self, Dict, is_true, number, text},
     layout::{Part, Spot, is_root, is_single, is_swap},
     names::{OVERLAYS, SHEET_PARTS, by_name, piece, sheet_part},
     text::patterns,
-    words::{BARS, How, Place, by_words, size_near},
+    words::{BARS, How, Place, by_words, lead, size_near},
 };
 
 patterns! {
@@ -19,6 +19,8 @@ patterns! {
     TOP_WORD = r#"["'`]top["'`]"#;
     FOOT_WORD = r#"["'`]foot["'`]"#;
     HEADER_WORD = r"pane header|header";
+    SCROLLS = r"overflow_y_scroll|uniform_list|\bList\.new";
+    SIDEBAR_WORD = r"side ?bar";
     TAB_BAR_WORD = r"tab ?bar|tab strip|标签栏|タブバー";
 }
 
@@ -94,7 +96,7 @@ pub fn piece_parts(at: Spot, about: &Dict, script: &str) -> Vec<Part> {
 
 /// A copy of a shipped mod stands where that mod stands, with the props it is
 /// given there.
-fn clone_parts(of: &str, about: &Dict, script: &str) -> Vec<Part> {
+pub fn clone_parts(of: &str, about: &Dict, script: &str) -> Vec<Part> {
     match of {
         "sheet-side" => sheet_parts(),
         "workspace-chrome" => {
@@ -215,6 +217,13 @@ pub fn in_window(subject: &Subject<'_>, home: &Home<'_>, prints: &Prints) -> Opt
     let is_weak = !snippet.is_empty() && snippet.iter().all(|part| part.is_weak);
     snippet.iter_mut().for_each(|part| part.is_weak = false);
     let weak = is_weak.then(|| std::mem::take(&mut snippet));
+    // That layout is a page of the mod's own, shown when it wants; the documents say
+    // where its block goes.
+    let has_block = |part: &Part| !is_root(part.at) && !["watch", "whole"].contains(&part.at);
+    let hit = hit.filter(|hit| {
+        let is_page = hit.is_sure && hit.parts.iter().all(|part| part.at == "whole");
+        !(is_page && snippet.iter().any(has_block))
+    });
 
     if let Some(hit) = hit.as_ref().filter(|hit| hit.is_sure) {
         let takes_place = hit
@@ -305,8 +314,12 @@ impl Search<'_> {
         if snippet.iter().any(|part| is_swap(part.at)) {
             return self.found(96.0, "7 docs", SNIPPET, snippet.to_vec());
         }
+        let others: Vec<Dict> = snippet
+            .iter()
+            .filter_map(|part| part.props.clone())
+            .collect();
         let given = if same.is_some() || says.is_some() {
-            doc_props(docs, name)
+            doc_props(docs, name, &others, says.or(same.and_then(piece)))
         } else {
             None
         };
@@ -342,6 +355,9 @@ impl Search<'_> {
             };
             return self.found(92.5, "7 replaces", why, parts);
         }
+        if let Some(found) = self.beside_its_button(snippet) {
+            return Some(found);
+        }
         if let Some(first) = snippet.first() {
             if draws_nothing(script, docs) && !has_overlay(about) {
                 return Some(Found {
@@ -359,6 +375,40 @@ impl Search<'_> {
             return self.found(87.0, "7 docs", why, vec![part]);
         }
         None
+    }
+
+    /// Only its button is spelled out: the view itself goes where the first sentence
+    /// says.
+    fn beside_its_button(&self, snippet: &[Part]) -> Option<Found> {
+        let bars = ["tabs-beside", "bottom", "top-bar", "side-foot"];
+        let is_button = |part: &Part| {
+            part.props.is_some()
+                && part.px.is_some_and(|px| px != 0.0 && px <= 120.0)
+                && bars.contains(&part.at)
+        };
+        if snippet.is_empty() || !snippet.iter().all(is_button) {
+            return None;
+        }
+        let Subject {
+            name,
+            about,
+            script,
+            docs,
+            ..
+        } = *self.subject;
+        let (place, how) = by_words(docs, name)?;
+        let pieces = ["spaces", "agents", "tabs", "files", "changes", "sidebar"];
+        let is_piece = pieces.contains(&place.spot) && how == How::Lead;
+        if !is_piece || !confirms(script, place.spot) {
+            return None;
+        }
+        let why = format!(
+            "its recipe says so (lead: {}), beside its own button",
+            place.spot
+        );
+        let mut parts = piece_parts(place.spot, about, script);
+        parts.extend_from_slice(snippet);
+        self.found(90.0, "8 words", why, parts)
     }
 
     /// The code, the name or the words tell it.
@@ -477,7 +527,11 @@ impl Search<'_> {
     /// What the words say, unless something speaks against it.
     fn words(&self, is_main: bool, weak: Option<&Vec<Part>>) -> Option<(Place, How)> {
         let Subject {
-            name, script, docs, ..
+            name,
+            about,
+            script,
+            docs,
+            ..
         } = *self.subject;
         let own = if is_main {
             docs.to_owned()
@@ -494,14 +548,21 @@ impl Search<'_> {
         let takes_space = weak
             .and_then(|weak| weak.first())
             .is_some_and(|part| part.px.is_none());
-        if takes_space && how != How::Lead && BARS.contains(&place.spot) {
+        if takes_space && how != How::Lead && place.spot != "watch" && BARS.contains(&place.spot) {
             return None;
         }
         let is_foreign = how == How::Lead && !is_main;
         let cannot_close =
             ["menu", "toast"].contains(&place.spot) && !script.contains("closeOverlay");
         let is_denied = CONFIRMED.contains(&place.spot) && !confirms(script, place.spot);
-        (!is_foreign && !cannot_close && !is_denied).then_some((place, how))
+        // A dialog with a menu entry of its own; the sentence speaks of something else
+        // that floats.
+        let mut menu = json::list_of(about, "palette").iter();
+        let is_dialog = place.spot == "float"
+            && !script.contains("placement(")
+            && has_overlay(about)
+            && menu.any(|item| text(item, "command") == Some("mod.open"));
+        (!is_foreign && !cannot_close && !is_denied && !is_dialog).then_some((place, how))
     }
 
     fn worded(
@@ -519,6 +580,24 @@ impl Search<'_> {
             ..
         } = *self.subject;
         let spot = place.spot;
+        let is_list = ["bottom", "top-bar", "top"].contains(&spot)
+            && how != How::Lead
+            && weak.is_none()
+            && size_near(docs, name).is_none_or(|px| px == 0.0)
+            && view_px(about).is_none()
+            && SCROLLS.is_in(script);
+        if is_list {
+            // A sentence about something else: a scrolling list is no bar.
+            let (_, first) = lead(docs);
+            let (part, why) = if SIDEBAR_WORD.is_in(&first.to_lowercase()) {
+                let why = "its first sentence names the sidebar";
+                (Place::after_agents().part(None, Part::default()), why)
+            } else {
+                (Part::sized("right", 320.0), "nothing says where it goes")
+            };
+            let why = format!("a scrolling list ({why})");
+            return self.found(score, "8 words", why, vec![part]);
+        }
         let given = if BARS.contains(&spot) {
             None
         } else {
@@ -561,21 +640,5 @@ pub fn has_overlay(about: &Dict) -> bool {
 
 /// The id the code of a mod asks the layout for.
 pub fn wanted_id(script: &str) -> Option<String> {
-    layout_id(
-        script,
-        &[
-            "sidebar",
-            "panel",
-            "panel-body",
-            "files",
-            "changes",
-            "tabs",
-            "main",
-            "work",
-            "spaces",
-            "agents",
-            "sheet",
-            "root",
-        ],
-    )
+    layout_id(script, &super::windows::MAIN_IDS)
 }

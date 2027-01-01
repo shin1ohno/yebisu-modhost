@@ -4,26 +4,25 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::{
+    borrow::{Files, Source},
     code::Prints,
-    docs::whole_name,
+    draft::Draft,
     files::{Reader, names},
     json::{self, Dict},
-    layout::{Part, SKIP, is_node, refs},
-    needs::{Index, Shelf, gather, named_in, owner_of},
-    prune::prune,
-    text::{self, Pattern, head, literal},
-    ways::{add_ways, show_through},
+    layout::Part,
+    needs::{Index, Shelf},
+    set::package,
+    snippets::{Exports, MODULES},
+    text::{self, patterns},
 };
-use crate::{
-    Error, Result,
-    tree::{Room, Tree},
-};
+use crate::{Error, Result, tree::Tree};
 
 /// What Herdr ships with.
 #[derive(Clone, Debug)]
@@ -31,9 +30,33 @@ pub struct Shipped {
     /// Herdr's own window, layouts/main.json.
     pub main: Value,
     pub mods: BTreeSet<String>,
+    /// Their folder.
+    pub folder: PathBuf,
+    pub themes: BTreeSet<String>,
     pub prints: Prints,
+    /// What its modules offer to a mod.
+    pub exports: Exports,
     /// The keys.json the app writes at its first start.
     pub keys: String,
+    /// Of the Herdr these files came with, if that is known.
+    pub version: Option<String>,
+}
+
+patterns! {
+    DECLARED = r"(?m)^\s*(?:export )?(?:declare )?(?:function|const|class|let)\s+(\w+)";
+    EXPORTED = r"export \{([^}]*)\}";
+}
+
+/// What a type file says its module offers.
+fn exported(types: &str) -> BTreeSet<String> {
+    let all = DECLARED.all(types).into_iter();
+    let mut names: BTreeSet<String> = all.map(|one| one.text(1).to_owned()).collect();
+    for list in EXPORTED.all(types) {
+        let all = list.text(1).split(',').map(str::trim);
+        let all = all.filter(|name| !name.is_empty());
+        names.extend(all.map(|name| name.rsplit(" as ").next().unwrap_or(name).trim().to_owned()));
+    }
+    names
 }
 
 impl Shipped {
@@ -47,11 +70,25 @@ impl Shipped {
             "keys.json"
         };
         let main = json::load(&main).ok_or(Error::Defaults(main))?;
+        let own = names(&defaults.join("themes")).into_iter();
+        let own = own.filter_map(|file| Some(file.strip_suffix(".json")?.to_owned()));
+        let themes = ["graphite", "ink", "moss", "paper"].map(str::to_owned);
+        let types = |module: &str| {
+            let file = format!("{module}.d.ts");
+            let places = [defaults.join(&file), mods.join("tabs").join(&file)];
+            let text = places.iter().find_map(|place| text::read(place));
+            (module.to_owned(), exported(&text.unwrap_or_default()))
+        };
+        let version = text::read(&defaults.join("VERSION"));
         Ok(Self {
             main,
             mods: names(&mods).into_iter().collect(),
+            themes: themes.into_iter().chain(own).collect(),
             prints: Prints::read(&mods),
+            exports: MODULES.into_iter().map(types).collect(),
+            version: version.map(|text| text.trim().to_owned()),
             keys: text::read(&defaults.join(keys)).unwrap_or_else(|| "{}\n".to_owned()),
+            folder: mods,
         })
     }
 }
@@ -84,22 +121,48 @@ pub struct ModFolder {
     pub has_view: bool,
     /// What an installation copies.
     pub files: Tree,
-    /// Of these files: two entries that bring the same ones share a folder.
+    /// Files that are not in its folder or are other ones there, by their path in it.
+    pub extra: Files,
+    /// Of all these files: two entries that bring the same ones share a folder.
     pub hash: String,
     /// Why it is needed, if it is not the entry's own.
     pub needed: Option<String>,
     /// The other repository it comes from.
     pub repository: Option<String>,
+    /// And the commit of that.
+    pub commit: Option<String>,
+    /// The repository's files, which its links may not leave.
+    pub root: PathBuf,
+    /// Taken for its files: what it opens is no part of this entry.
+    pub is_files_only: bool,
+    /// The mod of Herdr's it is a changed copy of.
+    pub copy_of: Option<String>,
+    /// Files it imports that are nowhere: a build may make them.
+    pub lacks: Vec<String>,
+    /// Others import from it by its name, so it cannot have another one.
+    pub is_fixed: bool,
 }
 
 /// A mod that comes from another repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Foreign {
     pub name: String,
     /// `owner/repository`.
     pub repository: String,
     pub path: String,
     pub why: String,
+    /// The commit, branch or tag that the entry names, if the gallery does not know
+    /// the repository.
+    pub reference: Option<String>,
+    /// The gallery does not know it: the entry's own files name it.
+    pub is_companion: bool,
+}
+
+/// A name that several authors have a mod for, with all that would do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub name: String,
+    pub repositories: Vec<String>,
 }
 
 /// A way in to the entry.
@@ -118,6 +181,8 @@ pub struct Way {
     /// The mods in that window, and why they are where they are.
     pub with: Vec<String>,
     pub why: Vec<String>,
+    /// The window that has to show first, by the mod and rule of its way.
+    pub behind: Option<(String, &'static str)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +198,11 @@ pub struct Plan {
     pub themes: IndexMap<String, PathBuf>,
     /// Folders with pictures, fonts and sounds.
     pub assets: IndexMap<String, Tree>,
+    /// Pictures that its layouts name, by their path in the app home.
+    pub pictures: BTreeMap<String, PathBuf>,
+    /// Single files beside the mods' folders, which mods import, by their path in
+    /// the folder `mods`.
+    pub beside: BTreeMap<String, PathBuf>,
     pub keys: IndexMap<String, Dict>,
     /// The best first.
     pub ways: Vec<Way>,
@@ -141,6 +211,11 @@ pub struct Plan {
     pub guesses: Vec<Foreign>,
     /// What has to be fetched before the plan is whole.
     pub fetch: Vec<Foreign>,
+    pub choices: Vec<Choice>,
+    /// The layout that the author calls the finished one.
+    pub ready: Option<String>,
+    /// Its documents, which say what else it needs.
+    pub docs: String,
 }
 
 /// Makes plans.
@@ -150,359 +225,77 @@ pub struct Planner<'a> {
     pub shelf: &'a dyn Shelf,
 }
 
-/// A plan in the making.
-pub(super) struct Draft<'a> {
-    pub planner: &'a Planner<'a>,
-    pub entry: Entry<'a>,
-    pub reader: Reader,
-    pub plan: Plan,
-    /// The scripts of each mod.
-    pub scripts: IndexMap<String, String>,
-    pub docs: String,
-    /// The entry's own mods.
-    pub own: BTreeSet<String>,
-    /// For everything it reads and brings.
-    pub room: Room,
-}
-
-impl Draft<'_> {
-    pub fn is_shipped(&self, name: &str) -> bool {
-        self.planner.shipped.mods.contains(name)
-    }
-
-    pub fn script(&self, name: &str) -> &str {
-        self.scripts.get(name).map_or("", String::as_str)
-    }
-
-    /// The scripts of a folder that may be the right one.
-    pub fn look(&mut self, folder: &Path, root: &Path) -> Result<String> {
-        Tree::list(folder, root, &mut self.room)?.scripts(folder, &mut self.room)
-    }
-
-    /// Reads a mod folder into the plan.
-    pub fn take(&mut self, name: &str, folder: &Path, from: Taken<'_>) -> Result<()> {
-        let root = from.root.unwrap_or(self.entry.root);
-        let files = Tree::list(folder, root, &mut self.room)?;
-        files.take_room(folder, &mut self.room)?;
-        let scripts = files.scripts(folder, &mut self.room)?;
-        self.scripts.insert(name.to_owned(), scripts);
-        let taken = ModFolder {
-            folder: folder.to_owned(),
-            about: json::load_dict(&folder.join("mod.json")).unwrap_or_default(),
-            has_view: folder.join("main.js").is_file(),
-            hash: files.hash()?,
-            files,
-            needed: from.needed.map(str::to_owned),
-            repository: from.repository.map(str::to_owned),
-        };
-        self.plan.mods.insert(name.to_owned(), taken);
-        Ok(())
-    }
-}
-
-/// Where a mod folder comes from.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Taken<'a> {
-    pub needed: Option<&'a str>,
-    pub repository: Option<&'a str>,
-    pub root: Option<&'a Path>,
-}
-
-impl Taken<'static> {
-    pub const SAME_REPOSITORY: Self = Self {
-        needed: Some("same repository"),
-        repository: None,
-        root: None,
-    };
-}
+/// More mods than any entry of the gallery brings; the largest has 57.
+pub const MOST_MODS: usize = 150;
+/// For reading one entry. The slowest of the gallery takes 3 s.
+const TIME: Duration = Duration::from_secs(20);
 
 impl Planner<'_> {
     pub fn plan(&self, entry: Entry<'_>) -> Result<Plan> {
-        let base = if entry.path.is_empty() {
-            entry.root.to_owned()
-        } else {
-            entry.root.join(entry.path)
+        text::within(TIME, || self.plan_in_time(entry))?
+    }
+
+    fn plan_in_time(&self, entry: Entry<'_>) -> Result<Plan> {
+        let base = base_of(entry.root, entry.path);
+        let reader = Reader::default();
+        let shipped = &self.shipped.mods;
+        let package = match entry.kind {
+            Kind::Mod => package(&reader, entry.root, &base, shipped),
+            Kind::Layout => None,
         };
         let id = format!("{}/{}", entry.repository, entry.path);
-        let mut draft = Draft {
-            planner: self,
-            entry,
-            reader: Reader::default(),
-            plan: Plan {
-                id: id.trim_end_matches('/').to_owned(),
-                owner: owner_of(entry.repository).to_owned(),
-                base,
-                ..Plan::default()
-            },
-            scripts: IndexMap::new(),
-            docs: String::new(),
-            own: BTreeSet::new(),
-            room: Room::default(),
+        let id = id.trim_end_matches('/').to_owned();
+        let Some(package) = package else {
+            return Draft::new(self, entry, reader, id, base).finish();
         };
-        draft.read()?;
-        draft.complete()?;
-        Ok(draft.plan)
+        // The source of a package that is finished elsewhere in the repository.
+        let made = Entry {
+            path: &package.folder,
+            kind: Kind::Layout,
+            layout_files: &package.layouts,
+            ..entry
+        };
+        let base = base_of(entry.root, &package.folder);
+        let mut plan = Draft::new(self, made, reader, id, base).finish()?;
+        let place = match package.folder.as_str() {
+            "" => "the top folder",
+            folder => folder,
+        };
+        let note = format!(
+            "this folder is the source of the finished package in {place}, which is what gets installed"
+        );
+        plan.notes.insert(0, note);
+        Ok(plan)
     }
 }
 
-impl Draft<'_> {
-    /// The entry's own files.
-    fn read(&mut self) -> Result<()> {
-        let base = self.plan.base.clone();
-        let mods = base.join("mods");
-        for name in names(&mods) {
-            let folder = mods.join(&name);
-            let is_mod = ["main.js", "link.js", "mod.json"]
-                .iter()
-                .any(|file| folder.join(file).is_file());
-            if !SKIP.contains(&name.as_str()) && !name.starts_with('.') && is_mod {
-                self.take(&name, &folder, Taken::default())?;
-            }
-        }
-        for file in self.entry.layout_files {
-            let layout = json::load(&self.entry.root.join(file));
-            let name = file.rsplit('/').next().unwrap_or_default();
-            let name = name.strip_suffix(".json").unwrap_or(name);
-            match layout {
-                Some(layout) if is_node(&layout) => {
-                    self.plan.layouts.insert(name.to_owned(), layout);
-                }
-                Some(Value::Object(_)) if file.ends_with(".keys.json") => {
-                    let note = format!("{file}: keys, not a layout");
-                    self.plan.notes.push(note);
-                }
-                _ => {
-                    let note = format!("{file}: not a layout tree");
-                    self.plan.notes.push(note);
-                }
-            }
-        }
-        let themes = base.join("themes");
-        for file in names(&themes) {
-            let path = themes.join(&file);
-            let Some(name) = file.strip_suffix(".json") else {
-                continue;
-            };
-            let bytes = std::fs::metadata(&path).map_or(0, |about| about.len());
-            self.room.take_bytes(&themes, bytes)?;
-            if json::load_dict(&path).is_some() {
-                self.plan.themes.insert(name.to_owned(), path);
-            }
-        }
-        for name in self.assets(&base) {
-            let folder = base.join(&name);
-            let files = Tree::list(&folder, self.entry.root, &mut self.room)?;
-            files.take_room(&folder, &mut self.room)?;
-            self.plan.assets.insert(name, files);
-        }
-        self.own = self.plan.mods.keys().cloned().collect();
-        self.plan.keys = self.keys(&base);
-        let docs: Vec<String> = ["RECIPE.md", "README.md"]
-            .iter()
-            .filter_map(|file| text::read(&base.join(file)))
-            .collect();
-        self.docs = docs.join("\n");
-        Ok(())
+fn base_of(root: &Path, path: &str) -> PathBuf {
+    match path {
+        "" => root.to_owned(),
+        path => root.join(path),
     }
+}
 
-    /// Folders beside the mods that a layout or a script names by path.
-    fn assets(&self, base: &Path) -> Vec<String> {
-        let layouts: Dict = self
-            .plan
-            .layouts
-            .iter()
-            .map(|(name, layout)| (name.clone(), layout.clone()))
-            .collect();
-        let scripts: Vec<&str> = self.scripts.values().map(String::as_str).collect();
-        let text = json::dict_line(&layouts) + &scripts.join("\n");
-        let is_used = |name: &str| {
-            ["backgrounds", "fonts"].contains(&name)
-                || Pattern::new(format!(
-                    r#"["'`/]{}/[\w.-]+\.(png|jpe?g|webp|gif|svg|ttf|otf|mp3|wav|json)\b"#,
-                    literal(name)
-                ))
-                .is_in(&text)
-        };
-        let is_other = |name: &str| {
-            SKIP.contains(&name)
-                || ["mods", "layouts", "themes"].contains(&name)
-                || name.starts_with('.')
-        };
-        names(base)
-            .into_iter()
-            .filter(|name| !is_other(name) && base.join(name).is_dir() && is_used(name))
-            .collect()
-    }
-
-    /// The bindings of its keys.json that are about this entry. Most files are a
-    /// full copy of Herdr's own.
-    fn keys(&self, base: &Path) -> IndexMap<String, Dict> {
-        let mut keys = json::load_dict(&base.join("keys.json")).unwrap_or_default();
-        // Some keep one set for each system in one file.
-        let system = if cfg!(target_os = "macos") {
-            "macos"
-        } else {
-            "linux"
-        };
-        if let Some(Value::Object(here)) = keys.get(system) {
-            let has_keys = here.values().filter_map(Value::as_object).any(|keys| {
-                keys.values()
-                    .any(|action| action.is_string() || action.is_object())
-            });
-            if has_keys {
-                keys = here.clone();
-            }
-        }
-        let own: BTreeSet<&str> = self
-            .own
-            .iter()
-            .chain(self.plan.layouts.keys())
-            .map(String::as_str)
-            .collect();
-        let named: Vec<Pattern> = own.iter().map(|name| whole_name(name)).collect();
-        let is_ours = |section: &str, action: &Value| {
-            let of_mod = section.strip_prefix("mod:");
-            let of_layout = section.strip_prefix("layout:").filter(|name| {
-                self.entry.kind == Kind::Layout || self.plan.layouts.contains_key(*name)
-            });
-            if let Some(name) = of_mod.or(of_layout) {
-                return own.contains(name);
-            }
-            let text = match action {
-                Value::String(text) => text.clone(),
-                other => json::line(other),
-            };
-            named.iter().any(|name| name.is_in(&text))
-        };
-        let mut out = IndexMap::new();
-        for (section, binds) in &keys {
-            let Value::Object(binds) = binds else {
-                continue;
-            };
-            let binds: Dict = binds
-                .iter()
-                .filter(|(_, action)| action.is_string() || action.is_object())
-                .filter(|(_, action)| is_ours(section, action))
-                .map(|(chord, action)| (chord.clone(), action.clone()))
-                .collect();
-            if !binds.is_empty() {
-                out.insert(section.clone(), binds);
-            }
-        }
-        out
-    }
-
-    /// What it needs beside its own folders, and the ways in.
-    fn complete(&mut self) -> Result<()> {
-        // Mods its layouts show, then mods its code opens.
-        let shown: BTreeSet<String> = self
-            .plan
-            .layouts
-            .values()
-            .flat_map(refs)
-            .map(str::to_owned)
-            .collect();
-        let missing = shown
-            .iter()
-            .filter(|name| !self.own.contains(*name) && !self.is_shipped(name))
-            .cloned()
-            .collect();
-        let mut lost = gather(self, missing, BTreeSet::new(), true)?;
-        let (mut opened, mut beside) = (BTreeSet::new(), BTreeSet::new());
-        for name in &self.own {
-            let (opens, uses) = named_in(self.script(name));
-            opened.extend(opens);
-            beside.extend(uses);
-        }
-        for (name, why) in gather(self, opened, beside, false)? {
-            lost.entry(name).or_insert(why);
-        }
-        let shown_by = match self.entry.kind {
-            Kind::Mod => show_through(self)?,
-            Kind::Layout => BTreeMap::new(),
-        };
-        self.note_needed();
-        self.clean_layouts(&lost);
-        let unseen: Vec<String> = lost
-            .iter()
-            .filter(|(name, why)| !shown.contains(*name) && *why != "not in the gallery")
-            .map(|(name, why)| format!("{name} ({why})"))
-            .collect();
-        if !unseen.is_empty() {
-            let note = format!("its code also opens {}", unseen.join(", "));
-            self.plan.notes.push(head(&note, 920).to_owned());
-        }
-        if self.entry.kind == Kind::Mod {
-            add_ways(self, shown_by);
-        }
-        Ok(())
-    }
-
-    fn note_needed(&mut self) {
-        let needed: Vec<String> = self
-            .plan
-            .mods
-            .iter()
-            .filter_map(|(name, folder)| {
-                let why = folder.needed.as_ref()?;
-                Some(match &folder.repository {
-                    Some(repository) => format!("{name} ({why}, {repository})"),
-                    None => format!("{name} ({why})"),
-                })
-            })
-            .collect();
-        if !needed.is_empty() {
-            let note = format!("also needs {}", needed.join(", "));
-            self.plan.notes.push(note);
-        }
-    }
-
-    /// Takes blocks out of the layouts that show a mod nobody has.
-    fn clean_layouts(&mut self, lost: &BTreeMap<String, String>) {
-        let names: Vec<String> = self.plan.layouts.keys().cloned().collect();
-        for name in names {
-            let Some(layout) = self.plan.layouts.get(&name) else {
-                continue;
-            };
-            let gone: BTreeSet<String> = refs(layout)
-                .into_iter()
-                .filter(|other| {
-                    !self.plan.mods.contains_key(*other)
-                        && !self.is_shipped(other)
-                        && !other.starts_with("frame-")
-                })
-                .map(str::to_owned)
-                .collect();
-            if !gone.is_empty() {
-                let why: Vec<&str> = gone
-                    .iter()
-                    .map(|name| lost.get(name).map_or("not found", String::as_str))
-                    .collect();
-                let list: Vec<&str> = gone.iter().map(String::as_str).collect();
-                let note = format!(
-                    "layout {name} needs {}: left out ({})",
-                    list.join(", "),
-                    head(&why.join("; "), 600)
-                );
-                let pruned = prune(layout, &gone);
-                self.plan.notes.push(note);
-                self.plan.layouts.insert(name.clone(), pruned);
-            }
-            let mut args = Dict::new();
-            args.insert("name".to_owned(), name.as_str().into());
-            self.plan.ways.push(Way {
-                rule: "layout",
-                open: Some("layout.switch".to_owned()),
-                args,
-                ..Way::default()
-            });
-        }
+impl ModFolder {
+    /// The files with a text that the entry's folder does not have.
+    pub fn changed(&self) -> BTreeMap<&str, &str> {
+        let texts = self.extra.iter().filter_map(|(file, source)| match source {
+            Source::Text(text) => Some((file.as_str(), text.as_str())),
+            Source::File(_) => None,
+        });
+        texts.collect()
     }
 }
 
 impl Foreign {
     fn to_json(&self) -> Value {
-        json!({"mod": self.name, "repo": self.repository, "path": self.path, "why": self.why})
+        let mut out = json!({"mod": self.name, "repo": self.repository, "why": self.why});
+        if self.is_companion {
+            out["commit"] = json!(self.reference);
+        } else {
+            out["path"] = self.path.as_str().into();
+        }
+        out
     }
 }
 
@@ -524,6 +317,9 @@ impl Way {
         } else if self.open.is_none() {
             out["how"] = "none".into();
         }
+        if let Some((of, rule)) = &self.behind {
+            out["behind"] = json!([of, rule]);
+        }
         out
     }
 }
@@ -538,6 +334,9 @@ impl Plan {
                 let about = json!({
                     "dir": folder.folder, "meta": folder.about, "view": folder.has_view,
                     "hash": folder.hash, "dep": folder.needed, "repo": folder.repository,
+                    "commit": folder.commit, "folder": folder.is_files_only,
+                    "copy_of": folder.copy_of, "fixed": folder.is_fixed,
+                    "changed": folder.changed(),
                 });
                 (name.clone(), about)
             })
@@ -554,6 +353,12 @@ impl Plan {
             "notes": self.notes,
             "guesses": foreign(&self.guesses),
             "fetch": foreign(&self.fetch),
+            "pictures": self.pictures,
+            "beside": self.beside,
+            "ready": self.ready,
+            "choices": self.choices.iter()
+                .map(|choice| json!({"mod": choice.name, "repos": choice.repositories}))
+                .collect::<Value>(),
         })
     }
 }

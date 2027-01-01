@@ -3,22 +3,26 @@
 //! wait for what an entry makes long.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Docking, Home, Record, Records, job::Job, keys::Bindings, rename::Renames};
 use crate::{
     Error, Result,
     disk::{self, files_in},
-    place::{ModFolder, Plan, Shipped, files::names, json, layout::SIDES},
+    place::{
+        self, Plan, Shipped, Source,
+        files::names,
+        json::{self, Dict},
+        layout::SIDES,
+    },
+    tree::{Room, Tree},
 };
 
-/// More mods than any entry of the gallery brings; the largest has 57.
-const MOST_MODS: usize = 150;
 /// Folders of the home whose names decide what things are called.
 const NAMED: [&str; 3] = ["mods", "layouts", "themes"];
 
@@ -100,7 +104,7 @@ impl Home {
 
     /// Takes as long as the entry is large. Only one at a time.
     pub fn stage(&self, plan: &Plan, shipped: &Shipped, docking: Docking) -> Result<Staged> {
-        if plan.mods.len() > MOST_MODS {
+        if plan.mods.len() > place::MOST_MODS {
             return Err(Error::TooMany(plan.mods.len()));
         }
         let seen = Seen::of(self)?;
@@ -138,11 +142,26 @@ impl Home {
             };
             let to = stage.join("mods").join(&info.to);
             folder.files.copy(&to)?;
+            put_over(&folder.extra, &to)?;
+            if let Some(of) = &folder.copy_of {
+                make_own(&to, of, &info.to, shipped)?;
+            }
             if info.rewritten {
                 rename_in(&to, &renames)?;
             }
-            undock(folder, &to, docking)?;
+            let is_helper = folder.needed.is_some();
+            undock(&folder.about, folder.has_view, is_helper, &to, docking)?;
             staged.moves.push((to, self.mod_folder(&info.to)));
+        }
+        for bar in &job.bars {
+            let to = stage.join("mods").join(&bar.to);
+            let from = shipped.folder.join(&bar.of);
+            Tree::list(&from, &shipped.folder, &mut Room::default())?.copy(&to)?;
+            disk::write(&to.join("main.js"), bar.code.as_bytes())?;
+            make_own(&to, &bar.of, &bar.to, shipped)?;
+            let about = json::load_dict(&to.join("mod.json")).unwrap_or_default();
+            undock(&about, true, true, &to, docking)?;
+            staged.moves.push((to, self.mod_folder(&bar.to)));
         }
         Ok(staged)
     }
@@ -198,6 +217,32 @@ impl Home {
 /// How often an entry is made ready while the home changes all the time.
 pub const MOST_TRIES: usize = 5;
 
+/// Writes files over those of a folder that was copied.
+fn put_over(files: &BTreeMap<String, Source>, folder: &Path) -> Result<()> {
+    for (file, source) in files {
+        let to = folder.join(file);
+        if let Some(folder) = to.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        match source {
+            Source::File(from) => drop(fs::copy(from, to)?),
+            Source::Text(text) => fs::write(to, text)?,
+        }
+    }
+    Ok(())
+}
+
+/// What `mod.clone` does to the files of a copy of one of Herdr's mods.
+fn make_own(folder: &Path, of: &str, to: &str, shipped: &Shipped) -> Result<()> {
+    rename_in(folder, &Renames::new([(&of.to_owned(), &to.to_owned())]))?;
+    let path = folder.join("mod.json");
+    let mut about = json::load_dict(&path).unwrap_or_default();
+    let version = shipped.version.as_deref().unwrap_or_default();
+    let from = json!({"name": of, "version": version});
+    about.insert("cloned_from".to_owned(), from);
+    disk::write_json(&path, &about)
+}
+
 /// The text of a file that can name a mod. Text that is not UTF-8 stays as it is.
 pub fn naming_text(path: &Path) -> Option<String> {
     let name = path.to_string_lossy();
@@ -218,20 +263,26 @@ fn rename_in(folder: &Path, renames: &Renames) -> Result<()> {
 
 /// Keeps a mod from docking itself into the person's own layout. Helpers never
 /// may.
-fn undock(folder: &ModFolder, copied: &Path, docking: Docking) -> Result<()> {
-    let place = folder.about.get("place").and_then(Value::as_str);
+fn undock(
+    about: &Dict,
+    has_view: bool,
+    is_helper: bool,
+    copied: &Path,
+    docking: Docking,
+) -> Result<()> {
+    let place = about.get("place").and_then(Value::as_str);
     let has_side = place.is_some_and(|place| SIDES.contains(&place));
     // The app docks a view without a word on its place on the right.
-    let has_none = folder.has_view && !folder.about.contains_key("place");
+    let has_none = has_view && !about.contains_key("place");
     let is_docked = match docking {
-        Docking::Own => folder.needed.is_some() && has_side,
+        Docking::Own => is_helper && has_side,
         Docking::Never => has_side || has_none,
     };
     if !is_docked {
         return Ok(());
     }
     let path = copied.join("mod.json");
-    let mut about = json::load_dict(&path).unwrap_or_else(|| folder.about.clone());
+    let mut about = json::load_dict(&path).unwrap_or_else(|| about.clone());
     about.insert("place".to_owned(), "none".into());
     disk::write_json(&path, &about)
 }

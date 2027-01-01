@@ -8,6 +8,7 @@ use std::{
 
 use indexmap::IndexMap;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{
     InstalledMod, Opener, Record, SHIPPED_LAYOUTS, free_name, keys,
@@ -17,16 +18,27 @@ use super::{
 use crate::{
     Error, Result, disk,
     place::{
-        ModFolder, Plan, Shipped, Way,
+        ModFolder, Plan, Shipped, Source, Way,
+        files::hex,
         json::{self, Dict},
         layout::Part,
-        slug, text,
+        slug,
+        tab_bar::{self, Panel},
+        text,
         window::build,
     },
-    tree::Tree,
 };
 
 /// Everything about to be written, worked out before the first change.
+/// Herdr's tab bar with buttons for the entry's panels.
+pub struct Bar {
+    /// Its name in the app.
+    pub to: String,
+    /// The mod it is a copy of.
+    pub of: String,
+    pub code: String,
+}
+
 pub struct Job<'a> {
     view: &'a View<'a>,
     pub record: Record,
@@ -36,6 +48,10 @@ pub struct Job<'a> {
     pub texts: Vec<(PathBuf, Vec<u8>)>,
     /// The same as copies of the entry's.
     pub copies: Vec<(PathBuf, PathBuf)>,
+    /// Changed copies of Herdr's tab bar.
+    pub bars: Vec<Bar>,
+    /// Names that folders of mods have.
+    taken: BTreeSet<String>,
     pub keys: Option<Value>,
 }
 
@@ -50,10 +66,12 @@ impl<'a> Job<'a> {
             mods: IndexMap::new(),
             texts: Vec::new(),
             copies: Vec::new(),
+            bars: Vec::new(),
+            taken: BTreeSet::new(),
             keys: None,
         };
         let owner = slug(&plan.owner, 20);
-        job.name_mods(plan, shipped, &owner);
+        job.name_mods(plan, shipped, &owner)?;
         let themes = job.add_themes(plan, &owner)?;
         job.add_assets(plan)?;
         let layouts = job.add_layouts(plan, shipped, &themes, &owner)?;
@@ -61,7 +79,7 @@ impl<'a> Job<'a> {
         Ok(job)
     }
 
-    fn name_mods(&mut self, plan: &Plan, shipped: &Shipped, owner: &str) {
+    fn name_mods(&mut self, plan: &Plan, shipped: &Shipped, owner: &str) -> Result<()> {
         let records = &self.view.records;
         let mut taken: BTreeSet<String> = self.view.names("mods").into_iter().collect();
         taken.extend(shipped.mods.iter().cloned());
@@ -71,9 +89,19 @@ impl<'a> Job<'a> {
                 .any(|other| other.hash == folder.hash)
         };
         for (name, folder) in &plan.mods {
-            let to = slug(name, 40);
+            let to = if folder.is_fixed {
+                name.clone()
+            } else {
+                slug(name, 40)
+            };
             let shared = has_same(&to, folder);
             let to = if shared {
+                to
+            } else if folder.is_fixed {
+                // Others import from it by this name.
+                if taken.contains(&to) {
+                    return Err(Error::Taken(format!("mods/{to}")));
+                }
                 to
             } else {
                 free_name(to, owner, &taken)
@@ -84,7 +112,9 @@ impl<'a> Job<'a> {
                 to,
                 hash: folder.hash.clone(),
                 shared,
-                rewritten: false,
+                from: folder.repository.clone(),
+                commit: folder.commit.clone(),
+                ..InstalledMod::default()
             };
             self.record.mods.insert(name.clone(), info);
         }
@@ -104,7 +134,8 @@ impl<'a> Job<'a> {
                 .cloned()
                 .collect();
             if changed.is_empty() {
-                return;
+                self.taken = taken;
+                return Ok(());
             }
             for name in changed {
                 let Some(info) = self.record.mods.get_mut(&name) else {
@@ -199,6 +230,26 @@ impl<'a> Job<'a> {
                 }
             }
         }
+        let beside = plan.beside.iter();
+        let beside = beside.map(|(name, file)| (format!("mods/{name}"), file));
+        let pictures = plan.pictures.iter();
+        let pictures = pictures.map(|(name, file)| (name.clone(), file));
+        for (name, file) in beside.chain(pictures) {
+            let to = self.view.home.0.join(&name);
+            let of_entry = records.values().any(|record| record.assets.contains(&name));
+            if self.record.assets.contains(&name) {
+                continue;
+            } else if !self.view.exists(&to) {
+                self.record.assets.push(name);
+                self.copies.push((file.clone(), to));
+            } else if disk::is_same(file, &to)? {
+                if of_entry {
+                    self.record.assets.push(name);
+                }
+            } else if !is_medium(Path::new(&name)) {
+                return Err(Error::Taken(name));
+            }
+        }
         Ok(())
     }
 
@@ -232,15 +283,26 @@ impl<'a> Job<'a> {
             self.record.layouts.insert(name.clone(), to.clone());
             own.insert(name.clone(), to);
         }
+        let windows = plan.ways.iter().filter(|way| way.window.is_some());
+        let windows: BTreeMap<(String, &str), String> = windows
+            .map(|way| {
+                let name = name_for(&format!("try-{}", self.new_name(&way.of)));
+                ((way.of.clone(), way.rule), name)
+            })
+            .collect();
         for way in &plan.ways {
             let opener = match &way.window {
                 Some(parts) => {
                     let of = self.new_name(&way.of);
                     let parts: Vec<Part> =
                         parts.iter().map(|part| self.renamed_part(part)).collect();
-                    let to = name_for(&format!("try-{of}"));
+                    let name = windows.get(&(way.of.clone(), way.rule));
+                    let to = name.cloned().unwrap_or_default();
                     let title = format!("Try {of}");
-                    self.add_layout(&to, &build(&shipped.main, &parts, &title))?;
+                    let version = shipped.version.as_deref();
+                    let mut layout = build(&shipped.main, &parts, &title, version);
+                    self.add_tab_bar(&mut layout, &parts, plan, shipped);
+                    self.add_layout(&to, &layout)?;
                     let key = format!("+{} {of}", way.rule);
                     self.record.layouts.insert(key, to.clone());
                     switch_to(&to)
@@ -256,15 +318,86 @@ impl<'a> Job<'a> {
                 .iter()
                 .any(|other| other.open == opener.open && other.args == opener.args);
             if is_new {
+                let behind = way
+                    .behind
+                    .as_ref()
+                    .filter(|_| opener.open != "layout.switch");
                 self.record.entries.push(Opener {
                     rule: way.rule.to_owned(),
                     of: way.of.clone(),
                     title: way.title.clone(),
+                    layout: behind.and_then(|behind| windows.get(behind).cloned()),
                     ..opener
                 });
             }
         }
         Ok(own)
+    }
+
+    /// Puts a tab bar with buttons for this layout's own panels into it, where
+    /// Herdr's own bar stands.
+    fn add_tab_bar(&mut self, layout: &mut Value, parts: &[Part], plan: &Plan, shipped: &Shipped) {
+        let own = tab_bar::panels(layout);
+        let tabs = tab_bar::tabs(layout).cloned().unwrap_or_default();
+        let of = tabs.get("mod").and_then(Value::as_str).unwrap_or_default();
+        let Some((_, first)) = own.first().filter(|_| shipped.mods.contains(of)) else {
+            return;
+        };
+        let old_name = |to: &String| {
+            let mut names = self.mods.iter().filter(|(_, new)| *new == to);
+            names.next().map_or(to, |(old, _)| old).clone()
+        };
+        let panels = own.iter().map(|(id, to)| {
+            let name = old_name(to);
+            let folder = plan.mods.get(&name);
+            let title = folder.and_then(|folder| folder.about.get("title")?.as_str());
+            let title = title.filter(|title| !title.is_empty());
+            let label = title.map_or_else(|| capitalized(to), str::to_owned);
+            let drawings = folder.map_or(Path::new(""), |folder| &folder.folder);
+            // It has a button already if it stands beside the tabs.
+            let mut beside = parts.iter().filter(|part| part.at == "tabs-beside");
+            Panel {
+                id: id.clone(),
+                label: text::head(&label, 16).to_owned(),
+                icon: tab_bar::icon(drawings, &name, to, id),
+                has_button: !beside.any(|part| part.of == *to),
+            }
+        });
+        let panels: Vec<Panel> = panels.collect();
+        let code = text::read(&shipped.folder.join(of).join("main.js"));
+        let Some(code) = code.and_then(|code| tab_bar::bar(&code, &panels)) else {
+            return;
+        };
+        let names = (0..).map(|count| match count {
+            0 => format!("tabs-{first}"),
+            count => format!("tabs-{first}-{count}"),
+        });
+        let mut names = names.filter(|name| !self.taken.contains(name));
+        let to = names.next().unwrap_or_default();
+        self.taken.insert(to.clone());
+        let mut tabs = tabs.clone();
+        tabs.insert("mod".to_owned(), to.as_str().into());
+        tab_bar::set_tabs(layout, tabs);
+        let info = InstalledMod {
+            to: to.clone(),
+            hash: hex(&Sha256::digest(&code)),
+            ..InstalledMod::default()
+        };
+        self.record.mods.insert(to.clone(), info);
+        let labels: Vec<&str> = panels
+            .iter()
+            .filter(|panel| panel.has_button)
+            .map(|panel| panel.label.as_str())
+            .collect();
+        let what = if labels.is_empty() {
+            "keeps its panel open per space".to_owned()
+        } else {
+            format!("has a button for {}", labels.join(", "))
+        };
+        let note = format!("the tab bar of this layout {what}");
+        self.record.notes.push(note);
+        let of = of.to_owned();
+        self.bars.push(Bar { to, of, code });
     }
 
     fn renamed_part(&self, part: &Part) -> Part {
@@ -332,13 +465,27 @@ impl<'a> Job<'a> {
             only_layout: only
                 .filter(|_| layouts.len() == 1 && self.record.entries.len() <= 1)
                 .map(String::as_str),
+            shown: if layouts.is_empty() {
+                let made = self.record.layouts.iter();
+                let made = made.filter(|(name, _)| name.starts_with('+'));
+                made.map(|(_, to)| to.as_str()).collect()
+            } else {
+                layouts.values().map(String::as_str).collect()
+            },
         };
         let notes = &mut self.record.notes;
         let (added, keys) = keys::add(&self.view.keys, &plan.keys, &names, &shipped.keys, notes)?;
-        self.record.keys = added;
+        (self.record.keys, self.record.lent) = (added.keys, added.lent);
         self.keys = keys;
         Ok(())
     }
+}
+
+fn capitalized(name: &str) -> String {
+    let name = name.replace('-', " ").to_lowercase();
+    let mut chars = name.chars();
+    let first = chars.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + chars.as_str()
 }
 
 fn switch_to(layout: &str) -> Opener {
@@ -378,14 +525,17 @@ fn is_medium(path: &Path) -> bool {
 /// be written into them.
 fn mentioned(plan: &Plan) -> BTreeMap<&String, BTreeSet<String>> {
     let names: BTreeSet<String> = plan.mods.keys().cloned().collect();
-    let of = |files: &Tree| {
-        let texts = files.files().iter();
-        let texts = texts.filter_map(|file| naming_text(&file.path));
-        texts
+    let of = |folder: &ModFolder| {
+        let own = folder.files.files().iter();
+        let own = own.filter_map(|file| naming_text(&file.path));
+        let extra = folder.extra.values().filter_map(|source| match source {
+            Source::File(path) => naming_text(path),
+            Source::Text(text) => Some(text.clone()),
+        });
+        own.chain(extra)
             .flat_map(|text| Renames::mentioned(&names, &text))
             .collect()
     };
     let mods = plan.mods.iter();
-    mods.map(|(name, folder)| (name, of(&folder.files)))
-        .collect()
+    mods.map(|(name, folder)| (name, of(folder))).collect()
 }

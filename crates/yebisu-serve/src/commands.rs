@@ -156,7 +156,7 @@ fn refresh_options(words: &[&str]) -> Result<Refresh> {
 fn renew(places: &Places, options: Refresh) -> Result<()> {
     places.prepare()?;
     let path = shell::path(&places.home);
-    let reader = Reader::new(places, Programs::new(&path))?;
+    let reader = Reader::new(places, Programs::new(&path), &herdr_version(places))?;
     let isolation = refresh::isolation(options.sandbox.as_deref(), &path);
     let say = |line: &str| {
         let _ = print(&format!("{line}\n"));
@@ -233,7 +233,7 @@ fn serve(places: &Places) -> Result<()> {
     let window = Window::new(places, path.clone(), log.clone());
     #[cfg(target_os = "linux")]
     let window = window.kept_by(std::env::current_exe()?);
-    let reader = Reader::new(places, Programs::new(&path))?;
+    let reader = Reader::new(places, Programs::new(&path), &version)?;
     let gallery = Arc::new(Gallery::new(places, reader, window.clone(), log.clone()));
     gallery.repair()?;
     let kept = window.start()?;

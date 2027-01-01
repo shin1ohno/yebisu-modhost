@@ -23,23 +23,37 @@ walks that differ would mean that the person approves one thing and another is i
 
 ## The placement rules
 
-They are the rules of the test campaign's Python version of 2026-12-24
-(`gallery_place.py`, `evidence.py`, `needs.py`, `window.py`), ported without a change of
-behaviour. `examples/plans.rs` plans a whole folder of checkouts, one JSON line for each
-entry. On 2026-12-25 its plans were the same as the Python ones for all 2,846 entries of
-the gallery of 2026-12-24: mods with their hashes, layouts, themes, assets, keys, ways,
-scores, notes and guesses. Compared were these files:
+They are the rules of the test campaign's Python version of 2026-12-25, ported without a
+change of behaviour. `examples/plans.rs` plans a whole folder of checkouts, one JSON line
+for each entry; with `INSTALL=<folder>` it installs each one there and tells the files. On
+2027-01-01 its plans were the same as the Python ones for all 2,846 entries of the gallery
+of 2026-12-24: mods, layouts, themes, pictures, assets, keys, ways, scores, notes, guesses,
+choices and what is left to fetch. So were all files that an installation into an empty
+app home makes, with the ways in, the keys and the helpers. Compared were these files:
 
-| File | SHA-256 begins |
-| -- | -- |
-| `gallery_place.py` | `facb0c251ba6` |
-| `evidence.py` | `5e806eed5d34` |
-| `needs.py` | `22b1c1686686` |
-| `window.py` | `1a2ebabdcd2f` |
+| File | SHA-256 begins | Here |
+| -- | -- | -- |
+| `gallery_place.py` | `45fc0b1f72eb` | `plan`, `draft`, `beside`, `prune`, `ways`, `windows`, and `install` |
+| `evidence.py` | `ffbf18ad06e8` | `layout`, `shown`, `docs`, `words`, `code`, `names`, `roles`, `set`, `spot` |
+| `needs.py` | `39fb51ef42a5` | `needs`, `companions` |
+| `window.py` | `7239217c52d8` | `window` |
+| `borrow.py` | `f26eaf43d837` | `borrow` |
+| `patched.py` | `928a8e460071` | `patches` |
+| `snippets.py` | `7d6024c9ddfb` | `snippets` |
+| `tabbar.py` | `50864bfb2e4f` | `tab_bar` |
 
-The campaign's version has gone on since and has rules that are missing here. The hash of a
-mod counts every file now, those behind links too; the Python one leaves some out. With
-that, 204 entries, all that have links among them, had the same plans as before.
+Two things work in another way than there. What a mod's folder lacks is looked for when the
+plan is made and not when it is installed, so the approval covers it. And where several
+authors have a mod that this one talks to, those that are not here yet are fetched to see
+which of them reads what it sends; the test campaign has all of them.
+
+A repository that is not in the gallery and that an entry's own files name as the home of
+its parts is fetched at the commit its link leads to now, if it has at most 60 MB. The
+person sees it with its commit before approving, like every other repository.
+
+An entry is given up when reading it takes longer than 20 seconds (the slowest of the
+gallery takes 3), has more than 150 mods (the largest has 57) or 200 MB of scripts. Of a
+document the first 300 KB are read (the longest has 212).
 
 One thing differs on purpose, outside the plan: a mod never docks itself into the layout
 on the screen (`Docking::Never`); the way in is always a layout or a dialog of its own.

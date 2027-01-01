@@ -61,13 +61,19 @@ const MOST_TEXT: u64 = 64 << 20;
 /// The bytes of a file nobody trusts: nothing if it is no plain file, such as a
 /// device behind a link that never ends, or too large.
 pub fn read_untrusted(path: &Path) -> Option<Vec<u8>> {
-    let is_fine = |about: &fs::Metadata| about.is_file() && about.len() <= MOST_TEXT;
-    // Asked first, because opening a pipe can wait for ever.
+    let is_fine = |about: &fs::Metadata| about.len() <= MOST_TEXT;
     fs::metadata(path).ok().filter(is_fine)?;
+    read_start(path, MOST_TEXT)
+}
+
+/// The same for the first bytes of a file, whatever its length.
+pub fn read_start(path: &Path, most: u64) -> Option<Vec<u8>> {
+    // Asked first, because opening a pipe can wait for ever.
+    fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
     let file = File::open(path).ok()?;
-    file.metadata().ok().filter(is_fine)?;
+    file.metadata().ok().filter(fs::Metadata::is_file)?;
     let mut bytes = Vec::new();
-    file.take(MOST_TEXT).read_to_end(&mut bytes).ok()?;
+    file.take(most).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 

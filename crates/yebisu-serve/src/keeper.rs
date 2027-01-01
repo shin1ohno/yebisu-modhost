@@ -9,7 +9,6 @@
 
 use std::{
     collections::BTreeSet,
-    ffi::OsString,
     os::unix::process::ExitStatusExt,
     process::Command,
     sync::mpsc::{RecvTimeoutError, Sender, channel},
@@ -65,7 +64,7 @@ pub fn keep(program: &str, args: &[&str]) -> Result<i32> {
     thread::spawn(move || reap(window, &send));
 
     let own = own.as_raw_nonzero().get();
-    let mark = std::env::var_os(MARK).unwrap_or_else(OsString::new);
+    let mark = std::env::var_os(MARK).unwrap_or_default();
     let mark = mark.to_string_lossy();
     let mut persons = Persons::default();
     let mut end: Option<Instant> = None;

@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, ffi::OsStr, fs, os::unix::fs::PermissionsExt, path::Path};
 
 use crate::place::{
-    Plan,
+    Plan, Source,
     text::{self, Groups, fault_count, patterns},
 };
 
@@ -151,17 +151,30 @@ fn is_program(word: &str) -> bool {
 pub fn scan_plan(plan: &Plan) -> Findings {
     let mut scripts = Vec::new();
     let mut brought = BTreeSet::new();
+    let mut look = |name: &str, path: &Path| {
+        let end = path.extension().and_then(OsStr::to_str);
+        let end = end.unwrap_or_default().to_lowercase();
+        if ["js", "mjs", "cjs"].contains(&end.as_str()) {
+            scripts.extend(text::read(path));
+        } else if is_program_file(&end, path) {
+            brought.insert(name.to_owned());
+        }
+    };
     for (name, folder) in &plan.mods {
         for file in folder.files.files() {
-            let end = file.below.extension().and_then(OsStr::to_str);
-            let end = end.unwrap_or_default().to_lowercase();
-            if ["js", "mjs", "cjs"].contains(&end.as_str()) {
-                scripts.extend(text::read(&file.path));
-            } else if is_program_file(&end, &file.path) {
-                brought.insert(format!("{name}/{}", file.below.display()));
+            look(&format!("{name}/{}", file.below.display()), &file.path);
+        }
+        for (below, source) in &folder.extra {
+            if let Source::File(path) = source {
+                look(&format!("{name}/{below}"), path);
             }
         }
     }
+    for (name, path) in &plan.beside {
+        look(name, path);
+    }
+    let changed = plan.mods.values().flat_map(|folder| folder.changed());
+    scripts.extend(changed.map(|(_, text)| text.to_owned()));
     Findings {
         brought,
         ..scan(&scripts.join("\n"))

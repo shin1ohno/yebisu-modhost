@@ -9722,6 +9722,7 @@ version = "0.1.0"
 dependencies = [
  "fancy-regex",
  "indexmap",
+ "regex",
  "rustix",
  "serde",
  "serde_json",

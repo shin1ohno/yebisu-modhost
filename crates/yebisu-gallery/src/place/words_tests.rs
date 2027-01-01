@@ -31,3 +31,9 @@ fn documents_that_say_what_it_is_place_it() {
     let docs = "Add `clock` next to it, `\"size\": {\"px\": 34}`.";
     assert_eq!(size_near(docs, "clock"), Some(34.0));
 }
+
+#[test]
+fn markup_is_left_out() {
+    let text = "# *A* [link](x y) ![a [picture](b.png) `c` ](open ![no] [b](";
+    assert_eq!(plain(text), "A link c ](open ! no] b](");
+}

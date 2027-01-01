@@ -353,3 +353,23 @@ fn herdrs_own_mods_go_aside_too() -> Test {
     assert!(!home.aside().exists());
     Ok(())
 }
+
+/// The time used to grow with the square of the length, and all other entries
+/// waited.
+#[test]
+fn a_long_document_is_read_in_time() -> Test {
+    let world = World::new()?;
+    let root = world.add_mod("me__notes", "notes", "export default 1")?;
+    let long = format!(
+        "# a\n{}\n{}",
+        "`[x](mods/notes ".repeat(100_000),
+        "| a ".repeat(400_000)
+    );
+    put(&root, "README.md", long)?;
+    let start = std::time::Instant::now();
+    let plan = world.plan("me__notes", Kind::Mod, &[])?;
+    assert!(plan.mods.contains_key("notes"));
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+    Ok(())
+}

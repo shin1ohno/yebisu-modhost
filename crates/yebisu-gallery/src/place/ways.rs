@@ -1,25 +1,23 @@
 //! The ways in to a mod entry, the best first. The places of all its mods go
 //! into one window where they fit together.
 
-use std::{
-    cmp::Ordering,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use super::{
     docs::{as_pane, from_docs, whole_name},
+    draft::{Draft, Taken},
     files::below,
     json::{self, Dict, is_true, number, text},
     layout::{Part, SIDES, Spot, is_root, refs, tidy},
     names::{by_name, piece},
     needs::named_in,
-    plan::{Draft, ModFolder, Taken, Way},
+    plan::{ModFolder, Way},
     shown::tree_parts,
-    spot::{Found, Home, Subject, has_overlay, in_window, view_px, wanted_id},
+    spot::{Found, Home, Subject, has_overlay, in_window, view_px},
     text::{Pattern, literal, patterns},
-    window::clash,
+    windows::{settle, windows, with_helpers},
     words::lead,
 };
 use crate::Result;
@@ -35,30 +33,14 @@ const OPENERS: [&str; 7] = [
     "layout.switch",
 ];
 
-/// Ids of Herdr's own window.
-const MAIN_IDS: [&str; 12] = [
-    "sidebar",
-    "panel",
-    "panel-body",
-    "files",
-    "changes",
-    "tabs",
-    "main",
-    "work",
-    "spaces",
-    "agents",
-    "sheet",
-    "root",
-];
-
 /// A command that works only while its mod is shown.
-const COMMAND: &str = "9 command";
+pub(super) const COMMAND: &str = "9 command";
 
 patterns! {
     NOT_SLUG = r"[^A-Za-z0-9_-]+";
     HANDLES_OVERLAY = r"closeOverlay|\boverlay\b";
     DIALOG = r"dialog|pop-?up|overlay|palette|launcher|menu|picker|window|弹窗|对话框";
-    DRIVES_PANEL = r#"layout\.select["'`]\s*,\s*\{[^}]*panel-body"#;
+    PREVIEW = r"\bpreview\b";
 }
 
 /// A name for files and folders.
@@ -71,7 +53,12 @@ pub fn slug(name: &str, most: usize) -> String {
 
 /// The mod the entry is about: named like its folder, its repository or its
 /// title. None if several could be.
-fn principal(names: &[&String], path: &str, repository: &str, docs: &str) -> Option<String> {
+pub(super) fn principal(
+    names: &[&String],
+    path: &str,
+    repository: &str,
+    docs: &str,
+) -> Option<String> {
     let folder = path.rsplit('/').next().unwrap_or_default();
     let own = repository.rsplit("__").next().unwrap_or_default();
     let (title, _) = lead(docs);
@@ -212,19 +199,19 @@ impl Mine<'_> {
 }
 
 /// What is the same for all mods of the entry.
-struct Entry<'d> {
-    draft: &'d Draft<'d>,
-    lead: Option<String>,
+pub(super) struct Entry<'d> {
+    pub draft: &'d Draft<'d>,
+    pub lead: Option<String>,
     views: Vec<&'d String>,
     /// Mods that another of the entry's mods opens.
     opened: BTreeSet<String>,
     shown_by: ShownBy,
     /// All bindings on one line.
-    keys: String,
+    pub keys: String,
 }
 
 impl Entry<'_> {
-    fn is_lead(&self, name: &str) -> bool {
+    pub fn is_lead(&self, name: &str) -> bool {
         self.lead.as_deref() == Some(name)
     }
 
@@ -238,13 +225,9 @@ impl Entry<'_> {
     }
 }
 
-fn palette(about: &Dict) -> impl Iterator<Item = &Value> {
-    about
-        .get("palette")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|item| item.is_object())
+pub(super) fn palette(about: &Dict) -> impl Iterator<Item = &Value> {
+    let items = json::list_of(about, "palette").iter();
+    items.filter(|item| item.is_object())
 }
 
 pub(super) fn add_ways(draft: &mut Draft<'_>, shown_by: ShownBy) {
@@ -305,10 +288,11 @@ pub(super) fn add_ways(draft: &mut Draft<'_>, shown_by: ShownBy) {
             found.insert(name.clone(), window);
         }
     }
-    for (name, window) in &mut found {
-        settle(&entry, name, window, &ways, &mut notes);
-    }
-    ways.extend(windows(&entry, found));
+    settle(&entry, &mut found, &ways, &mut notes);
+    let found = windows(&entry, found);
+    let (found, more) = with_helpers(&entry, found, &mut ways);
+    notes.extend(more);
+    ways.extend(found);
     let is_way = |way: &Way| way.open.is_some() || way.window.is_some();
     if !ways.iter().any(is_way) {
         for name in &entry.views {
@@ -468,11 +452,15 @@ fn window_of(entry: &Entry<'_>, name: &str, of: &ModFolder, hint: Vec<Part>) -> 
     }
     let is_called = entry.opened.contains(name);
     // A sibling opens it when it is wanted, or it is the menu of a sibling's
-    // list, not of the terminals.
+    // list, not of the terminals. One that its own key opens as a pane is no
+    // floating chip.
     window = window.filter(|window| {
         let is_wanted = window.score < 85.0 && !entry.is_lead(name);
         let is_menu = window.rule.starts_with('6') && window.parts == [Part::at("menu")];
-        !(is_called && (is_wanted || is_menu))
+        let is_chip = window.rule == "8 code"
+            && window.parts.first().is_some_and(|part| part.at == "float")
+            && (as_pane(&draft.docs, name).is_some() || opens_as_pane(entry, name, about));
+        !(is_called && (is_wanted || is_menu)) && !is_chip
     });
     if let Some(through) = entry.shown_by.get(name) {
         let by = through.first().map_or("", |part| part.of.as_str());
@@ -489,6 +477,18 @@ fn window_of(entry: &Entry<'_>, name: &str, of: &ModFolder, hint: Vec<Part>) -> 
         });
     }
     window
+}
+
+/// Whether its menu entry or a key opens it as a pane or a tab.
+fn opens_as_pane(entry: &Entry<'_>, name: &str, about: &Dict) -> bool {
+    let keys = entry.draft.plan.keys.values().flat_map(Dict::values);
+    json::list_of(about, "palette")
+        .iter()
+        .chain(keys)
+        .any(|action| {
+            let is_pane = matches!(text(action, "command"), Some("pane.split" | "tab.new"));
+            is_pane && action.pointer("/args/mod").and_then(Value::as_str) == Some(name)
+        })
 }
 
 /// The block for the side mod.json names.
@@ -536,8 +536,10 @@ fn overlay(entry: &Entry<'_>, name: &str, of: &ModFolder, window: Option<&Found>
         // There it is only the size of the menu.
         (is_tiny, is_menu, is_asked) = (true, false, false);
     }
-    let is_told = Pattern::new(format!(r"mod\.open\b[^\n]{{0,24}}?\b{}\b", literal(name)))
-        .is_in(&entry.draft.docs);
+    let told = Pattern::new(format!(r"mod\.open\b[^\n]{{0,24}}?\b{}\b", literal(name)));
+    // "mod.open shows a preview" is no request.
+    let mut lines = entry.draft.docs.split('\n');
+    let is_told = lines.any(|line| told.is_in(line) && !PREVIEW.is_in(line));
     // A view that only starts something and closes.
     let is_starter = wide == Some(1.0) && (high == Some(1.0) || has_no_frame);
     if is_starter {
@@ -652,109 +654,4 @@ fn words_of_dialog(docs: &str, name: &str) -> String {
         .replace("openOverlay", "dialog")
         .replace("mod.open", "dialog");
     format!("{title} {first}").to_lowercase() + &calls
-}
-
-/// Gives the parts their ids and the last corrections.
-fn settle(
-    entry: &Entry<'_>,
-    name: &str,
-    window: &mut Found,
-    ways: &[Way],
-    notes: &mut Vec<String>,
-) {
-    let script = entry.draft.script(name);
-    let about = entry.draft.plan.mods.get(name).map(|of| &of.about);
-    let said = [
-        script,
-        &about.map(json::dict_line).unwrap_or_default(),
-        &entry.keys,
-    ]
-    .concat();
-    let is_said = |id: &str| Pattern::new(format!(r#"["'`:]{}["'`]"#, literal(id))).is_in(&said);
-    let want = wanted_id(script);
-    for part in &mut window.parts {
-        if part.of.is_empty() {
-            name.clone_into(&mut part.of);
-        }
-        let around = part.around.iter().rev().find(|id| {
-            !MAIN_IDS.contains(&id.as_str()) && part.id.as_ref() != Some(id) && is_said(id)
-        });
-        part.around = around.cloned().into_iter().collect();
-        let named = ["right", "left", "bottom", "panel", "side-extra", "top"];
-        if part.id.is_none() && named.contains(&part.at) {
-            part.id.clone_from(&want);
-        }
-    }
-    if window.rule.starts_with('8') {
-        notes.push(format!("{name}: position guessed, {}", window.why));
-    }
-    if window.parts.iter().all(|part| part.at == "watch") {
-        let has_commands = ways.iter().any(|way| way.rule == COMMAND && way.of == name);
-        let how = if has_commands {
-            ", through its commands"
-        } else {
-            ""
-        };
-        notes.push(format!(
-            "{name}: it shows nothing by itself; it works while this layout is shown{how}"
-        ));
-    }
-    // Only a mod that works the panel stack itself lives in it: Herdr's tab bar
-    // hides strange panels when the space changes.
-    let is_beside = |parts: &[Part]| parts.iter().any(|part| part.at == "tabs-beside");
-    if !(DRIVES_PANEL.is_in(script) && is_beside(&window.parts)) {
-        for part in window.parts.iter_mut().filter(|part| part.at == "panel") {
-            part.at = "right";
-            let own = about.and_then(view_px).unwrap_or(368.0);
-            part.px = Some(part.px.filter(|px| *px != 0.0).unwrap_or(own));
-        }
-    }
-}
-
-/// One window for all places, a second one only for mods that want the same
-/// spot.
-fn windows(entry: &Entry<'_>, found: BTreeMap<String, Found>) -> Vec<Way> {
-    let mut order: Vec<(String, Found)> = found.into_iter().collect();
-    let rank = |(name, window): &(String, Found)| {
-        window.score + if entry.is_lead(name) { 3.0 } else { 0.0 }
-    };
-    order.sort_by(|one, other| {
-        let is_sure = |(_, window): &(String, Found)| window.score >= 60.0;
-        is_sure(other)
-            .cmp(&is_sure(one))
-            .then_with(|| rank(other).total_cmp(&rank(one)))
-            .then_with(|| one.0.cmp(&other.0))
-    });
-    let mut out: Vec<Way> = Vec::new();
-    for (name, window) in order {
-        let why = format!("{name}: {}", window.why);
-        let fits = |way: &&mut Way| {
-            window.score >= 60.0
-                && way.score >= 60.0
-                && way.window.as_ref().is_some_and(|parts| {
-                    !parts
-                        .iter()
-                        .any(|one| window.parts.iter().any(|other| clash(one, other)))
-                })
-        };
-        if let Some(way) = out.iter_mut().find(fits) {
-            way.window.get_or_insert_default().extend(window.parts);
-            if way.score.total_cmp(&window.score) == Ordering::Less {
-                way.score = window.score;
-            }
-            way.with.push(name);
-            way.why.push(why);
-        } else {
-            out.push(Way {
-                rule: window.rule,
-                score: window.score,
-                of: name.clone(),
-                window: Some(window.parts),
-                with: vec![name],
-                why: vec![why],
-                ..Way::default()
-            });
-        }
-    }
-    out
 }

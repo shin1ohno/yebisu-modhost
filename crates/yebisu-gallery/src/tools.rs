@@ -180,20 +180,20 @@ fn documents(root: &Path, base: &Path, mods: &[&Path]) -> Vec<PathBuf> {
     found
 }
 
-fn clean(line: &str) -> String {
+pub(crate) fn clean(line: &str) -> String {
     let line = PROMPT.replace(line, |_| String::new());
     let line = COMMENT.replace(strip(&line), |_| String::new());
     SUDO.replace(&line, |_| String::new())
 }
 
-fn split(line: &str) -> Vec<String> {
+pub(crate) fn split(line: &str) -> Vec<String> {
     let parts = AND_THEN.split(line).into_iter().map(clean);
     parts.filter(|part| !part.is_empty()).collect()
 }
 
 /// What a package command installs: the names a program of it may have, the
 /// likeliest first.
-fn package_names(command: &str) -> Vec<String> {
+pub(crate) fn package_names(command: &str) -> Vec<String> {
     let mut found: Vec<&str> = Vec::new();
     let mut words = command.split_whitespace().enumerate();
     while let Some((at, word)) = words.next() {
@@ -225,13 +225,31 @@ fn package_names(command: &str) -> Vec<String> {
     names
 }
 
-fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
+pub(crate) fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
     match value {
         Value::String(text) => out.push(text),
         Value::Array(values) => values.iter().for_each(|value| strings(value, out)),
         Value::Object(dict) => dict.values().for_each(|value| strings(value, out)),
         _ => {}
     }
+}
+
+/// Whether a piece of code in this language can be for a shell.
+pub(crate) fn is_shell(language: &str) -> bool {
+    let shells = [
+        "",
+        "sh",
+        "bash",
+        "shell",
+        "zsh",
+        "console",
+        "shell-session",
+        "shellsession",
+        "terminal",
+        "text",
+    ];
+    let language = strip(language).to_lowercase();
+    shells.contains(&language.split(' ').next().unwrap_or_default())
 }
 
 /// The commands of one document.
@@ -246,25 +264,11 @@ fn commands(path: &Path) -> Vec<String> {
             .map(|found| clean(found.text(1).trim_end_matches(['.', ' '])))
             .collect();
     }
-    let text = text::read(path).unwrap_or_default();
+    let text = text::read_doc(path).unwrap_or_default();
     let text = text::head(&text, MOST_BYTES);
-    let shells = [
-        "",
-        "sh",
-        "bash",
-        "shell",
-        "zsh",
-        "console",
-        "shell-session",
-        "shellsession",
-        "terminal",
-        "text",
-    ];
     let mut out = Vec::new();
     for block in FENCE.all(text) {
-        let language = strip(block.text(3)).to_lowercase();
-        let language = language.split(' ').next().unwrap_or_default();
-        if !shells.contains(&language) {
+        if !is_shell(block.text(3)) {
             continue;
         }
         let code = JOINED.replace(block.text(4), |_| " ".to_owned());

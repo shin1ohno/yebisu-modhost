@@ -57,7 +57,7 @@ fn every_spot_shows_its_mod_and_keeps_the_terminal() {
         "watch",
     ];
     for spot in spots {
-        let window = build(&main(), &[part("mine", spot)], "Try mine");
+        let window = build(&main(), &[part("mine", spot)], "Try mine", None);
         let line = window.to_string();
         assert!(line.contains("\"mine\""), "{spot}: {line}");
         assert!(line.contains("\"tab\":\"active\""), "{spot}: {line}");
@@ -68,7 +68,7 @@ fn every_spot_shows_its_mod_and_keeps_the_terminal() {
 
 #[test]
 fn a_replaced_piece_stands_where_the_shipped_one_was() {
-    let window = build(&main(), &[part("mine", "tabs")], "Try mine");
+    let window = build(&main(), &[part("mine", "tabs")], "Try mine", None);
     let bar = window.pointer("/children/1/children/0");
     let mine = bar.and_then(|bar| bar.pointer("/content/mod"));
     assert_eq!(mine, Some(&json!("mine")), "{window:#}");

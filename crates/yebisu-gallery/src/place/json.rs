@@ -51,6 +51,12 @@ pub fn list<'v>(value: &'v Value, key: &str) -> &'v [Value] {
         .unwrap_or_default()
 }
 
+/// A list of a mod.json; anything else counts as an empty one.
+pub fn list_of<'v>(dict: &'v Dict, key: &str) -> &'v [Value] {
+    let list = dict.get(key).and_then(Value::as_array);
+    list.map(Vec::as_slice).unwrap_or_default()
+}
+
 /// On one line and in ASCII, the form in which the rules search JSON for words.
 pub fn line(value: &Value) -> String {
     let mut out = String::new();

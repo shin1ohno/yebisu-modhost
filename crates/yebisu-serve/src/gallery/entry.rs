@@ -13,9 +13,9 @@ use yebisu_gallery::{
     content::content_hash,
     index::{Cache, Curl, Fetch, Listed, Listing, Local, OFFICIAL},
     licence::licence,
-    place::{Entry, Index, Plan, Planner, Shipped},
+    place::{Entry, Index, Plan, Planner, Shipped, text::within},
     scan::{Findings, scan_plan},
-    store::{Checkouts, GITHUB, Store},
+    store::{Checkout, Checkouts, GITHUB, Store},
     tools::{Programs, Tool, wanted},
 };
 
@@ -27,6 +27,10 @@ const PATIENCE: Duration = Duration::from_secs(4);
 const LONG_PATIENCE: Duration = Duration::from_secs(320);
 /// Other repositories that one entry may bring along.
 const MOST_OTHERS: usize = 8;
+/// A repository that only an entry names and the gallery does not know.
+const SMALL: u64 = 60 << 20;
+/// For telling what an entry's files say.
+const FIND_TIME: Duration = Duration::from_secs(20);
 
 type Read = (Option<SystemTime>, Arc<Listing>);
 
@@ -68,7 +72,11 @@ fn address(variable: &str, usual: &str) -> String {
 impl Reader {
     /// `YEBISU_GALLERY` and `YEBISU_REPOSITORIES` name folders to use in the place
     /// of the official index and of GitHub.
-    pub fn new(places: &Places, programs: Programs) -> Result<Self> {
+    pub fn new(places: &Places, programs: Programs, version: &str) -> Result<Self> {
+        let mut shipped = Shipped::read(&places.defaults())?;
+        if !version.is_empty() {
+            shipped.version.get_or_insert_with(|| version.to_owned());
+        }
         let index = address("YEBISU_GALLERY", OFFICIAL);
         Ok(Self {
             fetch: if index.starts_with('/') {
@@ -78,7 +86,7 @@ impl Reader {
             },
             cache: Cache::new(places.index(), &index),
             store: Store::new(places.store(), &address("YEBISU_REPOSITORIES", GITHUB)),
-            shipped: Shipped::read(&places.defaults())?,
+            shipped,
             programs,
             listing: Mutex::default(),
         })
@@ -164,8 +172,13 @@ impl Reader {
                 let known = match pinned {
                     Some(pinned) => pinned
                         .get(&name)
-                        .map(|commit| (name.as_str(), commit.as_str())),
-                    None => listing.repository(&name),
+                        .map(|commit| (name.clone(), commit.clone())),
+                    None => match listing.repository(&name) {
+                        Some((repository, commit)) => {
+                            Some((repository.to_owned(), commit.to_owned()))
+                        }
+                        None => self.companion(&plan, &name),
+                    },
                 };
                 let Some((repository, commit)) = known.filter(|_| others.len() < MOST_OTHERS)
                 else {
@@ -173,9 +186,14 @@ impl Reader {
                     continue;
                 };
                 say(&format!("Fetching {repository}, which it needs"));
-                let folder = self.store.fetch(repository, commit)?;
-                others.insert(name.clone(), commit.to_owned());
-                checkouts.0.insert(name, folder);
+                let is_known = listing.repository(&name).is_some();
+                let folder = if is_known {
+                    self.store.fetch(&repository, &commit)?
+                } else {
+                    self.store.fetch_at_most(&repository, &commit, SMALL)?
+                };
+                others.insert(name.clone(), commit.clone());
+                checkouts.0.insert(name, Checkout { folder, commit });
             }
         };
         // Its key tells a mod entry and a layout entry of one folder apart.
@@ -196,18 +214,31 @@ impl Reader {
         })
     }
 
+    /// A repository that the gallery does not know and the entry's own files name,
+    /// with the commit its link leads to now.
+    fn companion(&self, plan: &Plan, name: &str) -> Option<(String, String)> {
+        let mut named = plan.fetch.iter();
+        let named = named.find(|other| other.is_companion && other.repository == name)?;
+        let commit = self.store.resolve(name, named.reference.as_deref());
+        Some((name.to_owned(), commit.ok()??))
+    }
+
     pub fn find(&self, look: &Look) -> Result<Findable> {
+        Ok(within(FIND_TIME, || self.find_in_time(look))?)
+    }
+
+    fn find_in_time(&self, look: &Look) -> Findable {
         let folders: Vec<_> = look
             .plan
             .mods
             .values()
             .map(|folder| folder.folder.as_path())
             .collect();
-        Ok(Findable {
+        Findable {
             findings: scan_plan(&look.plan),
             tools: wanted(&look.root, &look.plan.base, &folders, &self.programs),
             licence: licence(&look.root, &look.plan.base),
-        })
+        }
     }
 
     pub fn entry(&self, key: &str) -> Result<Listed> {

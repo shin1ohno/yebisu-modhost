@@ -69,6 +69,9 @@ pub struct Part {
     pub hidden: bool,
     /// Its width where `px` is the height of the row it stands in.
     pub wide: Option<f64>,
+    /// Its height where it is the small head of a column of its own, whose width is
+    /// `px`.
+    pub inner: Option<f64>,
     pub before: Option<String>,
     pub after: Option<String>,
     pub first: bool,
@@ -81,6 +84,8 @@ pub struct Part {
     pub around: Vec<String>,
     /// A block of the documents without a word on where it goes.
     pub is_weak: bool,
+    /// Its code works only while the panel stack shows it.
+    pub waits: bool,
 }
 
 impl Part {
@@ -137,6 +142,7 @@ impl Part {
         put("window_drag", self.window_drag.then_some(true.into()));
         put("hidden", self.hidden.then_some(true.into()));
         put("wide", self.wide.map(Value::from));
+        put("inner", self.inner.map(Value::from));
         put("before", words(&self.before));
         put("after", words(&self.after));
         put("first", self.first.then_some(true.into()));

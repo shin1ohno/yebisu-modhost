@@ -517,7 +517,13 @@ impl Gallery {
         if let State::GivenUp(why) = state {
             return Err(Error::Refused(why));
         }
-        if words::is_command(opener)
+        if let Some(layout) = &opener.layout {
+            // What it needs runs in that one.
+            if self.window.herdr.shown()?.layout != *layout {
+                self.show(layout)?;
+                thread::sleep(Duration::from_millis(300));
+            }
+        } else if words::is_command(opener)
             && let Some(first) = record.entries.first().filter(|first| *first != opener)
         {
             self.run(first)?;
@@ -550,8 +556,12 @@ impl Gallery {
     }
 
     fn show_main(&self) -> Result<()> {
+        self.show("main")
+    }
+
+    fn show(&self, layout: &str) -> Result<()> {
         let mut args = Map::new();
-        args.insert("name".to_owned(), "main".into());
+        args.insert("name".to_owned(), layout.into());
         self.window.herdr.run("layout.switch", &args).map(drop)
     }
 

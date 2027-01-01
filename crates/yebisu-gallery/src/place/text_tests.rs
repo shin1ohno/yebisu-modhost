@@ -47,3 +47,15 @@ fn a_broken_pattern_matches_nothing_and_is_counted() {
     assert!(!Pattern::new("(broken").is_in("(broken"));
     assert!(faults().contains(&"(broken".to_owned()));
 }
+
+#[test]
+fn work_that_takes_too_long_ends() {
+    let start = Instant::now();
+    let word = Pattern::new(r"\bx\b");
+    let endless = within(Duration::from_millis(30), || while word.is_in("a x b") {});
+    assert!(matches!(endless, Err(Error::TooSlow)));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    // The next one has its own time.
+    let found = within(Duration::from_secs(60), || word.is_in("a x b"));
+    assert!(matches!(found, Ok(true)));
+}

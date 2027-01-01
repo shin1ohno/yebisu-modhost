@@ -98,7 +98,8 @@ fn walk_into(path: &Path, keep: &dyn Fn(&Path, &str) -> bool, out: &mut Vec<Fold
     }
 }
 
-fn is_own(_: &Path, name: &str) -> bool {
+/// For [`walk`]: what belongs to an entry.
+pub fn is_followed(_: &Path, name: &str) -> bool {
     !SKIP.contains(&name)
 }
 
@@ -161,10 +162,10 @@ impl Reader {
         if let Some(known) = self.layouts.borrow().get(root) {
             return known.clone();
         }
-        let is_followed =
-            |above: &Path, name: &str| is_own(above, name) && !above.join(name).is_symlink();
+        let is_ours =
+            |above: &Path, name: &str| is_followed(above, name) && !above.join(name).is_symlink();
         let mut out = Vec::new();
-        for part in walk(root, &is_followed) {
+        for part in walk(root, &is_ours) {
             for name in part.files {
                 let path = part.path.join(&name);
                 if is_layout_file(&path, &name)
@@ -232,11 +233,11 @@ impl Reader {
         if let Some(known) = self.folders.borrow().get(root) {
             return known.clone();
         }
-        let is_followed = |above: &Path, name: &str| {
-            is_own(above, name) && !name.starts_with('.') && !above.join(name).is_symlink()
+        let is_ours = |above: &Path, name: &str| {
+            is_followed(above, name) && !name.starts_with('.') && !above.join(name).is_symlink()
         };
         let mut out = Folders::new();
-        for part in walk(root, &is_followed) {
+        for part in walk(root, &is_ours) {
             let in_mods = part.path.file_name().is_some_and(|name| name == "mods");
             for name in part.folders {
                 let path = part.path.join(&name);

@@ -32,6 +32,8 @@ const MOST_DEPTH: usize = 64;
 pub struct Room {
     entries: usize,
     bytes: u64,
+    /// Of scripts, which are held in memory.
+    text: u64,
 }
 
 impl Default for Room {
@@ -39,6 +41,7 @@ impl Default for Room {
         Self {
             entries: 60_000,
             bytes: 1 << 30,
+            text: 200 << 20,
         }
     }
 }
@@ -48,6 +51,12 @@ impl Room {
         let left = self.entries.checked_sub(1);
         self.entries = left.ok_or_else(|| Error::TooLarge(folder.to_owned()))?;
         Ok(())
+    }
+
+    fn take_text(&mut self, path: &Path, bytes: u64) -> Result<()> {
+        let left = self.text.checked_sub(bytes);
+        self.text = left.ok_or_else(|| Error::TooLarge(path.to_owned()))?;
+        self.take_bytes(path, bytes)
     }
 
     /// For what is about to be read.
@@ -161,7 +170,7 @@ impl Tree {
     /// All own scripts of a mod, one after the other.
     pub fn scripts(&self, folder: &Path, room: &mut Room) -> Result<String> {
         let scripts = self.0.iter().filter(|file| file.is_own_script());
-        room.take_bytes(folder, scripts.clone().map(|file| file.bytes).sum())?;
+        room.take_text(folder, scripts.clone().map(|file| file.bytes).sum())?;
         let texts: Vec<String> = scripts.filter_map(|file| text::read(&file.path)).collect();
         Ok(texts.join("\n"))
     }

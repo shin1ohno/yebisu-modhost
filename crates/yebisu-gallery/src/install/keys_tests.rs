@@ -46,6 +46,7 @@ fn keys_come_in_beside_the_persons_and_go_out_again() -> Test {
         layouts: &IndexMap::new(),
         window: Some("try-notes-me"),
         only_layout: None,
+        shown: Vec::new(),
     };
     let mut notes = Vec::new();
     let (added, keys) = add(&Bindings::of(&path), &wanted, &names, "{}", &mut notes)?;
@@ -54,11 +55,12 @@ fn keys_come_in_beside_the_persons_and_go_out_again() -> Test {
         "mod:notes-me": {"enter": "notes-me.save"}, "layout:try-notes-me": {"cmd-2": "notes-me.next"}});
     assert_eq!(keys, expected);
     assert_eq!(notes.len(), 2, "{notes:?}");
-    assert_eq!(added.len(), 3);
+    assert_eq!(added.keys.len(), 3);
 
     disk::write_json(&path, &keys)?;
     let record = Record {
-        keys: added,
+        keys: added.keys,
+        lent: added.lent,
         ..Record::default()
     };
     remove(&path, &record)?;
@@ -83,10 +85,11 @@ fn a_file_that_cannot_be_read_is_left_alone() -> Test {
         layouts: &none,
         window: None,
         only_layout: None,
+        shown: Vec::new(),
     };
     let mut notes = Vec::new();
     let (added, keys) = add(&Bindings::of(&path), &wanted, &names, "{}", &mut notes)?;
-    assert!(added.is_empty() && keys.is_none());
+    assert!(added.keys.is_empty() && keys.is_none());
     assert_eq!(notes.len(), 1);
     Ok(())
 }

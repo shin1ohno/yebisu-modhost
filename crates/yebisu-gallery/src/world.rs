@@ -119,6 +119,10 @@ impl Shelf for World {
             .join(repository.replace('/', "__"));
         root.is_dir().then_some(root)
     }
+
+    fn commit(&self, _: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Makes a git repository of a folder and returns its commit.

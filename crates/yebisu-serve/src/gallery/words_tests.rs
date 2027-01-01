@@ -106,6 +106,7 @@ fn ways_have_names() {
             rule: rule.to_owned(),
             of: of.to_owned(),
             title: None,
+            layout: None,
         }
     };
     let named = |open, rule, of, name| way(&opener(open, rule, of, name));

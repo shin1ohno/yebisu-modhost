@@ -100,6 +100,7 @@ fn one_entry_has_one_room() -> Test {
     let mut room = Room {
         entries: 120,
         bytes: 120,
+        text: 120,
     };
     for name in ["a", "b"] {
         link("../big", &root.join("mods").join(name))?;
