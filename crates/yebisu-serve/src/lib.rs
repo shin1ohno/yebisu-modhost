@@ -23,6 +23,7 @@ mod processes;
 mod seed;
 mod service;
 mod shell;
+mod sign;
 mod tee;
 mod window;
 

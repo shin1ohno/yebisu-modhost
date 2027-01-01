@@ -31,12 +31,14 @@ use crate::{
     log::Log,
     picture::Album,
     places::Places,
+    sign::{Patient, Sign},
     tee::Tee,
     window::{State, Window},
 };
 
 const HELLO_TIME: Duration = Duration::from_secs(5);
-/// The client pings every 5 seconds.
+/// The client pings every 5 seconds. Shorter than this it may also be silent
+/// while it takes nothing; longer only as long as it does.
 const SILENCE: Duration = Duration::from_secs(15);
 /// A client that takes nothing for so long is gone.
 const WRITE_TIME: Duration = Duration::from_secs(15);
@@ -62,7 +64,7 @@ pub struct House {
     pub strangers: AtomicUsize,
 }
 
-type Input = Tee<BufReader<std::io::Chain<Cursor<Vec<u8>>, UnixStream>>>;
+type Input = Tee<BufReader<std::io::Chain<Cursor<Vec<u8>>, Patient<UnixStream>>>>;
 
 /// Listens for this user only.
 pub fn listen(places: &Places) -> Result<UnixListener> {
@@ -132,7 +134,13 @@ impl House {
             _ => stream.read_exact(&mut head[1..])?,
         }
         let is_line = head[0] == b'{' && head[2] != 0;
-        let input = BufReader::new(Cursor::new(head.to_vec()).chain(stream.try_clone()?));
+        let sign = Sign::default();
+        let patient = Patient {
+            stream: stream.try_clone()?,
+            sign: sign.clone(),
+            silence: SILENCE,
+        };
+        let input = BufReader::new(Cursor::new(head.to_vec()).chain(patient));
         if is_line {
             self.command(input, stream)?;
             return Ok(None);
@@ -146,7 +154,7 @@ impl House {
         let greeting = Greeting::new(hello, message.epoch).ok_or(Error::Hello)?;
         stream.set_read_timeout(Some(SILENCE))?;
         let id = self.last_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let client = Client::new(id, stream, greeting)?;
+        let client = Client::new(id, stream, greeting, sign)?;
         // The newest client wins.
         let before = self.current().replace(client.clone());
         if let Some(before) = before {
@@ -273,16 +281,12 @@ impl House {
         }
     }
 
-    /// Shows the last picture. Returns whether there was one that fits.
-    fn show_last(&self, client: &Client) -> bool {
-        let greeting = client.greeting();
-        let picture = self.album.last(greeting.viewport);
-        let bytes = picture.and_then(|picture| picture.to_bytes(greeting.epoch).ok());
-        let Some(bytes) = bytes else {
-            return false;
-        };
-        client.send_bytes(bytes);
-        true
+    /// Shows the last picture, if there is one that fits.
+    fn show_last(&self, client: &Client) {
+        client.show(|greeting| {
+            let picture = self.album.last(greeting.viewport)?;
+            picture.to_bytes(greeting.epoch).ok()
+        });
     }
 }
 
@@ -303,7 +307,6 @@ impl Guide {
     fn run(self) {
         // A picture of an earlier window ties the client to its frame numbers; it
         // has to dial anew for those of another one.
-        let mut has_picture = false;
         let mut has_said_hello = false;
         let mut said = None;
         let mut last = 0;
@@ -319,10 +322,12 @@ impl Guide {
                 return;
             }
             match state {
-                State::Ready(count) if count != last && !has_picture => {
+                State::Ready(count) if count != last && !self.client.has_picture() => {
                     if let Some(stream) = window.connect() {
+                        if !self.relay(stream, has_said_hello) {
+                            continue;
+                        }
                         last = count;
-                        has_picture = self.relay(stream, has_said_hello);
                         has_said_hello = true;
                         self.client.lead_here();
                         continue;
@@ -348,26 +353,27 @@ impl Guide {
                     herdr: self.house.herdr.clone(),
                     wire: VERSION,
                 });
-                has_picture = self.house.show_last(&self.client);
+                self.house.show_last(&self.client);
             }
         }
     }
 
-    /// Passes the window's messages on until it hangs up. Returns whether the
-    /// client got a picture.
+    /// Passes the window's messages on until it hangs up. Returns false if it was
+    /// not led there, because the client got a picture of ours at this moment.
     fn relay(&self, stream: UnixStream, has_said_hello: bool) -> bool {
         let window = Arc::new(stream);
-        let input = window.try_clone();
-        let (Ok(input), Ok(())) = (input, self.client.lead_to(&window)) else {
-            return false;
+        let input = match (window.try_clone(), self.client.lead_to(&window)) {
+            (Ok(input), Ok(true)) => input,
+            (_, Ok(false)) => return false,
+            // It ended just now.
+            _ => return true,
         };
         let mut input = Tee::new(BufReader::new(input));
-        let mut has_picture = false;
         loop {
             let message = match read_message(&mut input) {
                 Ok(Some(message)) => Some(message),
-                Ok(None) => return has_picture,
-                Err(error) if error.is_fatal() => return has_picture,
+                Ok(None) => return true,
+                Err(error) if error.is_fatal() => return true,
                 // The client judges it.
                 Err(_) => None,
             };
@@ -375,7 +381,9 @@ impl Guide {
             if let Some(message) = &message {
                 self.house.album.see(self.client.id, message);
                 // A tile alone uses up its number too.
-                has_picture |= message.kind != MessageType::Control;
+                if message.kind != MessageType::Control {
+                    self.client.got_picture();
+                }
                 if has_said_hello && is_hello(message) {
                     continue;
                 }

@@ -15,10 +15,10 @@ use std::{
 
 use yebisu_scene_wire::{ClientControl, ClientMessage, GalleryAnswer, HostControl, Viewport};
 
-use crate::Result;
+use crate::{Result, sign::Sign};
 
 /// Messages on their way to the client. A full queue slows the window down,
-/// which sends no more than two pictures ahead anyway.
+/// which sends only a few pictures ahead anyway.
 const QUEUE: usize = 256;
 /// A download can take longer; its outcome is in the next list then.
 const ANSWER_TIME: Duration = Duration::from_secs(30);
@@ -37,6 +37,13 @@ pub enum Way {
     Window(Arc<UnixStream>),
 }
 
+struct Route {
+    way: Way,
+    /// The client got a picture in this epoch that no window of now sent. So the
+    /// numbers of its frames are used, and a window would use them again.
+    has_picture: bool,
+}
+
 /// What the client said about itself, as a hello of now.
 #[derive(Clone, Debug)]
 pub struct Greeting {
@@ -50,7 +57,7 @@ pub struct Client {
     out: SyncSender<Out>,
     stream: UnixStream,
     greeting: Mutex<Greeting>,
-    way: Mutex<Way>,
+    route: Mutex<Route>,
     /// Questions about the gallery that were not answered yet.
     questions: AtomicUsize,
     is_closed: AtomicBool,
@@ -110,8 +117,9 @@ impl Greeting {
 }
 
 impl Client {
-    /// Starts to write on a thread of its own.
-    pub fn new(id: u64, stream: UnixStream, greeting: Greeting) -> Result<Arc<Self>> {
+    /// Starts to write on a thread of its own, which gives `sign` of every part
+    /// that the client takes.
+    pub fn new(id: u64, stream: UnixStream, greeting: Greeting, sign: Sign) -> Result<Arc<Self>> {
         let (out, queue) = sync_channel(QUEUE);
         let writer = stream.try_clone()?;
         let client = Arc::new(Self {
@@ -119,7 +127,10 @@ impl Client {
             out,
             stream,
             greeting: Mutex::new(greeting),
-            way: Mutex::new(Way::Here),
+            route: Mutex::new(Route {
+                way: Way::Here,
+                has_picture: false,
+            }),
             questions: AtomicUsize::new(0),
             is_closed: AtomicBool::new(false),
         });
@@ -127,7 +138,7 @@ impl Client {
         thread::Builder::new()
             .name("yebisu-write".to_owned())
             .spawn(move || {
-                write_all(writer, &queue);
+                write_all(writer, queue, &sign);
                 of.cut();
             })?;
         Ok(client)
@@ -197,35 +208,68 @@ impl Client {
     }
 
     pub fn heard(&self, message: &ClientMessage, epoch: u32) {
-        lock(&self.greeting).update(message, epoch);
+        let mut greeting = lock(&self.greeting);
+        let before = greeting.epoch;
+        greeting.update(message, epoch);
+        let has_begun = greeting.epoch != before;
+        drop(greeting);
+        if has_begun {
+            lock(&self.route).has_picture = false;
+        }
     }
 
     pub fn way(&self) -> Way {
-        lock(&self.way).clone()
+        lock(&self.route).way.clone()
+    }
+
+    pub fn has_picture(&self) -> bool {
+        lock(&self.route).has_picture
+    }
+
+    /// The window sent something that counts, and may end before the client.
+    pub fn got_picture(&self) {
+        lock(&self.route).has_picture = true;
+    }
+
+    /// Shows a picture of ours, unless a window has taken over.
+    pub fn show(&self, picture: impl FnOnce(&Greeting) -> Option<Vec<u8>>) {
+        let mut route = lock(&self.route);
+        if !matches!(route.way, Way::Here) || route.has_picture {
+            return;
+        }
+        if let Some(bytes) = picture(&self.greeting()) {
+            route.has_picture = true;
+            self.send_bytes(bytes);
+        }
     }
 
     /// Leads the client's messages to a window, which hears the hello of now
-    /// first. No message can slip in between.
-    pub fn lead_to(&self, window: &Arc<UnixStream>) -> Result<()> {
-        let mut way = lock(&self.way);
+    /// first. No message can slip in between. Returns whether it did: not if the
+    /// client has a picture that is not this window's.
+    pub fn lead_to(&self, window: &Arc<UnixStream>) -> Result<bool> {
+        let mut route = lock(&self.route);
+        if route.has_picture {
+            return Ok(false);
+        }
         (&**window).write_all(&self.greeting().to_bytes()?)?;
-        *way = Way::Window(window.clone());
-        drop(way);
+        route.way = Way::Window(window.clone());
+        drop(route);
         // It may have been cut meanwhile, without knowing of this window.
         if self.is_closed() {
             self.cut();
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn lead_here(&self) {
-        *lock(&self.way) = Way::Here;
+        lock(&self.route).way = Way::Here;
     }
 }
 
-fn write_all(mut stream: UnixStream, queue: &Receiver<Out>) {
+/// Takes the queue along, so that nobody waits for room in it after the end.
+fn write_all(mut stream: UnixStream, queue: Receiver<Out>, sign: &Sign) {
     while let Ok(Out::Bytes(bytes)) = queue.recv() {
-        if stream.write_all(&bytes).is_err() {
+        if sign.write_all(&mut stream, &bytes).is_err() {
             break;
         }
     }

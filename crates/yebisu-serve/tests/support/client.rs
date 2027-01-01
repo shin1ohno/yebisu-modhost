@@ -87,6 +87,16 @@ impl Client {
         Ok(client)
     }
 
+    pub fn resize(&mut self, width: u16) -> Test {
+        let size = Viewport { width, ..SIZE };
+        self.decoder.begin(size)?;
+        self.send(ClientControl::Resize {
+            width,
+            height: size.height,
+            scale: size.scale,
+        })
+    }
+
     pub fn send(&mut self, control: ClientControl) -> Test {
         let bytes = ClientMessage::Control(control).to_bytes(self.decoder.epoch())?;
         self.send_bytes(&bytes)

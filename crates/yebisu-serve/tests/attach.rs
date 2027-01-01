@@ -110,6 +110,37 @@ fn a_window_that_crashed_comes_back_and_its_last_picture_bridges_the_gap() -> Te
     Ok(())
 }
 
+/// The last picture and the first one of a window that comes up now have the same
+/// number, so one client never gets both.
+#[test]
+fn no_frame_has_the_number_of_another_one() -> Test {
+    let mut host = Host::new()?;
+    let mut client = host.attach()?;
+    client.until_text("layout main")?;
+    client.resize(1000)?;
+    client.until("the new size", |client| {
+        let mut all = client.pictures.values();
+        all.any(|frame| frame.scene.width == 1000)
+    })?;
+    // From now on a window takes a while to start.
+    let program = host.path("parts/yebisu-window");
+    let script = std::fs::read_to_string(&program)?;
+    let slow = script.replace("'') exec", "'') sleep 3; exec");
+    assert_ne!(slow, script);
+    std::fs::write(program, slow)?;
+    client.tap("crash")?;
+    client.watch(Duration::from_millis(500))?;
+    // The last picture does not fit this client at first.
+    let mut client = host.attach()?;
+    client.until("a hello", |client| !client.heard.is_empty())?;
+    assert!(client.pictures.is_empty());
+    client.resize(1000)?;
+    client.until_text("layout main")?;
+    // It fails when it refuses a frame. To see the window it dials again.
+    client.until("the end", |client| client.is_over)?;
+    host.attach()?.until_text("layout main: 0 taps")
+}
+
 #[test]
 fn commands_say_what_is_wrong() -> Test {
     let host = Host::new()?;
