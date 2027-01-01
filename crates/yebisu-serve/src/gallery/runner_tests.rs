@@ -140,3 +140,85 @@ fn a_step_leaves_no_program_behind() -> Test {
     assert!(!then.is_empty() && fs::read_to_string(&file)? == then);
     Ok(())
 }
+
+/// A keeper that a step ends by force takes nothing with it. Its group goes all the same,
+/// and on Linux what left that and has the mark.
+#[test]
+fn a_step_that_ends_its_keeper_ends_too() -> Test {
+    let mut world = World::new()?;
+    let keeper = world.root.path().join("keeper");
+    fs::write(&keeper, "#!/bin/sh\nshift\n\"$@\" &\nwait\n")?;
+    fs::set_permissions(&keeper, fs::Permissions::from_mode(0o755))?;
+    world.runner.keeper = Some(keeper);
+    let file = |name: &str| world.root.path().join(name);
+    let ticks = |name: &str| {
+        let file = file(name);
+        format!("while sleep 0.05; do echo x >> {}; done", file.display())
+    };
+    let script = format!(
+        "env -u {MARK} sh -c '{}' &\n{} sh -c '{}' &\nsleep 0.4; kill -9 $PPID; sleep 20",
+        ticks("group"),
+        if cfg!(target_os = "linux") {
+            "setsid"
+        } else {
+            ""
+        },
+        ticks("marked"),
+    );
+    let start = Instant::now();
+    let why = world.run(&script, 60).err().ok_or("it worked")?;
+    assert!(why.contains("signal: 9"), "{why}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let read = || ["group", "marked"].map(|name| fs::read_to_string(file(name)));
+    let then = read().map(Result::unwrap_or_default);
+    thread::sleep(Duration::from_millis(400));
+    assert!(then.iter().all(|ticks| !ticks.is_empty()), "{then:?}");
+    assert_eq!(read().map(Result::unwrap_or_default), then);
+    Ok(())
+}
+
+/// As in a shell of the person: by its name, and where Herdr's installer puts it. What
+/// they have goes before what the window has.
+#[test]
+fn a_step_finds_herdrs_programs() -> Test {
+    let mut world = World::new()?;
+    let root = world.root.path().to_owned();
+    let mut path = world.runner.path.clone();
+    for (folder, names) in [
+        ("it's theirs", ["herdr-core", "hc"]),
+        ("window", ["herdr-app", "hc"]),
+    ] {
+        fs::create_dir_all(root.join(folder))?;
+        for name in names {
+            let file = root.join(folder).join(name);
+            fs::write(&file, "#!/bin/sh\necho \"$0 $*\"\n")?;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
+        }
+        path.push(":");
+        path.push(root.join(folder));
+    }
+    world.runner.path = path;
+    let script = "for name in herdr-app herdr-core hc; do command -v $name && \
+                  ~/.local/bin/$name \"do it\" $name && test -x ~/.local/bin/$name; done > out\n\
+                  ! command -v herdr && echo mine > ~/.local/bin/hc";
+    world.run(script, 20).map_err(|why| why.clone())?;
+    let bin = root.join("own/home/.local/bin");
+    let wanted: Vec<String> = [
+        ("herdr-app", "window"),
+        ("herdr-core", "it's theirs"),
+        ("hc", "it's theirs"),
+    ]
+    .iter()
+    .flat_map(|(name, folder)| {
+        let real = root.join(folder).join(name);
+        let said = format!("{} do it {name}", real.display());
+        [bin.join(name).display().to_string(), said]
+    })
+    .collect();
+    let out = fs::read_to_string(root.join("own/work/out"))?;
+    assert_eq!(out.lines().collect::<Vec<_>>(), wanted);
+    // Writing over it writes into nothing of the person's, and the next step keeps it.
+    world.run("grep -qx mine ~/.local/bin/hc", 20)?;
+    assert!(fs::read_to_string(root.join("it's theirs/hc"))?.contains("echo"));
+    Ok(())
+}

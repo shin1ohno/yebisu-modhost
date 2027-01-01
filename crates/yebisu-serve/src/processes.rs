@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 
 /// One process, told apart from a later one with the same number by its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub struct Process {
     pub is_open: bool,
 }
 
-/// The variable that marks everything a window starts.
+/// The variable that marks everything that a window or a step starts.
 pub const MARK: &str = "YEBISU_WINDOW_ID";
 /// Herdr's core sets it in every terminal, and what runs there inherits it.
 const TERMINAL: &str = "HC_TERMINAL_ID";
@@ -47,6 +47,17 @@ pub fn started_by(window: Option<i32>, mark: &str) -> Vec<Process> {
     let ours = ours(window, &all);
     sure(all.iter_mut().filter(|one| ours.contains(&one.id)));
     select(window, all)
+}
+
+/// Everything that has this mark, and everything below that, whatever it is.
+pub fn marked(mark: &str) -> Vec<Process> {
+    if mark.is_empty() {
+        return Vec::new();
+    }
+    let mut all = all(mark);
+    let ids = below(&all, chosen(&all, |process| process.is_marked));
+    all.retain(|process| ids.contains(&process.id) && is_window(process.id));
+    all
 }
 
 /// Looks into the programs of these, as far as they are called like the core.
@@ -149,6 +160,33 @@ fn select(window: Option<i32>, all: Vec<Process>) -> Vec<Process> {
 pub fn end(processes: &[Process]) {
     tell(processes, Signal::TERM, Duration::from_millis(500));
     tell(processes, Signal::KILL, Duration::ZERO);
+}
+
+/// The same for what a look finds, until it finds nothing: one that is told to end can
+/// start itself anew.
+pub fn end_found(look: impl Fn() -> Vec<Process>) {
+    /// So often at most. What forks faster than a look takes is not met by more.
+    const LOOKS: usize = 20;
+    end(&look());
+    for _ in 0..LOOKS {
+        let left = look();
+        if left.is_empty() {
+            return;
+        }
+        tell(&left, Signal::KILL, Duration::from_millis(100));
+    }
+}
+
+/// Ends what is left of a group whose first process is over. The system gives its
+/// number to nobody else as long as one of it runs.
+pub fn end_group(id: i32, patience: Duration) {
+    let Some(id) = Pid::from_raw(id).filter(|_| is_window(id)) else {
+        return;
+    };
+    if kill_process_group(id, Signal::TERM).is_ok() {
+        std::thread::sleep(patience);
+        let _ = kill_process_group(id, Signal::KILL);
+    }
 }
 
 /// Sends those that still run a signal, and waits at most so long until none does.

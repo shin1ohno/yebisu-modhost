@@ -54,12 +54,14 @@ pub const SEEDS: [&str; 12] = [
     ".pi/agent/AGENTS.md",
     ".pi/agent/settings.json",
 ];
-/// Folders whose being there tells a script that the person has the agent.
-const AGENTS: [&str; 8] = [
+/// Folders whose being there tells a script that the person has the agent, or a Herdr.
+const AGENTS: [&str; 10] = [
     ".agents",
     ".claude",
     ".codex",
     ".config",
+    ".config/herdr",
+    ".config/herdr-core",
     ".config/opencode",
     ".gemini",
     ".local",

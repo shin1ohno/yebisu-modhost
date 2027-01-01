@@ -4,7 +4,10 @@
 use std::{
     collections::VecDeque,
     ffi::OsString,
-    os::unix::{net::UnixStream, process::CommandExt},
+    os::unix::{
+        net::UnixStream,
+        process::{CommandExt, ExitStatusExt},
+    },
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
@@ -36,6 +39,8 @@ const QUIT_TIME: Duration = Duration::from_secs(12);
 const PROBE: Duration = Duration::from_secs(15);
 const HUNG: Duration = Duration::from_secs(75);
 const LOOK: Duration = Duration::from_millis(50);
+/// How long a window has that lost its keeper.
+const FORCED: Duration = Duration::from_millis(500);
 /// As good as; `Instant` cannot add much more.
 const FOR_EVER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
@@ -374,9 +379,13 @@ impl Window {
         let mut answered: Option<Instant> = None;
         let mut probed = Instant::now();
         let mut is_ready = false;
+        let mut was_forced = false;
         let why = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break Some(status.to_string()),
+                Ok(Some(status)) => {
+                    was_forced = status.signal().is_some();
+                    break Some(status.to_string());
+                }
                 Err(error) => break Some(error.to_string()),
                 Ok(None) => {}
             }
@@ -411,7 +420,13 @@ impl Window {
         // Those seen below it while it ran, and those that have the mark. Its own
         // number may be somebody else's by now.
         below.extend(processes::started_by(None, &mark));
+        if let Some(id) = id.filter(|_| was_forced) {
+            // A mod can end the keeper, which then takes nothing with it. The core has a
+            // group of its own.
+            processes::end_group(id, FORCED);
+        }
         processes::end(&below);
+        processes::end_found(|| processes::started_by(None, &mark));
         why
     }
 

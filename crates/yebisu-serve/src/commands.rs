@@ -1,7 +1,7 @@
 //! The commands of the resident program.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Write},
     os::unix::{fs::OpenOptionsExt, net::UnixStream},
@@ -213,6 +213,23 @@ pub fn herdr_version(places: &Places) -> String {
     word.chars().take(40).collect()
 }
 
+/// The same with the window's program at its end, which has the name `herdr-app`. So
+/// steps find it as mods do, and the person's own goes first, if there is one.
+fn with_herdr(path: &OsStr, places: &Places, log: &Log) -> OsString {
+    let mut all = path.to_owned();
+    match places.name_window() {
+        Ok(program) => {
+            if let Some(folder) = program.parent() {
+                all.push(":");
+                all.push(folder);
+            }
+        }
+        // The window says so too, when it starts.
+        Err(error) => log.say(format!("steps do not find herdr-app: {error}")),
+    }
+    all
+}
+
 fn serve(places: &Places) -> Result<()> {
     places.prepare()?;
     let _lock = lock(places)?;
@@ -237,7 +254,11 @@ fn serve(places: &Places) -> Result<()> {
     let window = window.kept_by(std::env::current_exe()?);
     let reader = Reader::new(places, Programs::new(&path), &version)?;
     let keeper = cfg!(target_os = "linux").then(std::env::current_exe);
-    let runner = Runner::new(places.home.clone(), path.clone(), keeper.transpose()?);
+    let runner = Runner::new(
+        places.home.clone(),
+        with_herdr(&path, places, &log),
+        keeper.transpose()?,
+    );
     let setups = Setups::new(places, Programs::new(&path), runner);
     let gallery = Gallery::new(places, reader, window.clone(), log.clone(), setups);
     let gallery = Arc::new(gallery);

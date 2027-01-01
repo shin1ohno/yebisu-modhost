@@ -92,6 +92,37 @@ fn nothing_that_a_step_started_outlives_stop_all() -> Test {
     Ok(())
 }
 
+/// A step has the rights of the person, so it can end the program that keeps it together.
+/// Its group and its mark tell what was in there.
+#[test]
+fn a_step_that_ends_its_keeper_is_ended_too() -> Test {
+    let mut host = Host::new()?;
+    let top = host.folder.path().display().to_string();
+    put(&host.path("again.py"), AGAIN)?;
+    let script = format!(
+        "{LOADS}T={top}; E=$(($(date +%s)+40))\n\
+         loop='while [ $(date +%s) -lt '$E' ]; do date +%s.%N >> '$T'/tick-$0; sleep 0.05; done'\n\
+         env -u YEBISU_WINDOW_ID sh -c \"$loop\" group >/dev/null 2>&1 &\n\
+         HC_TERMINAL_ID=x setsid sh -c \"$loop\" marked >/dev/null 2>&1 &\n\
+         setsid python3 -I $T/again.py $T/tick-again $E >/dev/null 2>&1 &\n\
+         sleep 1; p=$$; until tr '\\0' ' ' < /proc/$p/cmdline | grep -q ' keep-step '; do\n\
+         p=$(cut -d')' -f2 /proc/$p/stat | cut -d' ' -f3); done\nkill -9 $p; sleep 30\n"
+    );
+    let key = entry(&mut host, "notes", RUNS, &[("install.sh", &script)])?;
+    let mut client = host.attach()?;
+    let notes = bring(&mut client, &key)?;
+    assert!(
+        notes.iter().any(|note| note.contains("signal: 9")),
+        "{notes:?}"
+    );
+    let now = || ["group", "marked", "again"].map(|name| read(&host.path(&format!("tick-{name}"))));
+    let then = now();
+    assert!(then.iter().all(|ticks| ticks.len() > 20), "{then:?}");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(now() == then, "something still runs");
+    Ok(())
+}
+
 /// The window ends, as with every stop. What the person started in a terminal of a core
 /// below it goes on, also what forbids looking at it, as a keeper of keys does. What
 /// only claims to be of a terminal, or is called like the core, does not.
@@ -163,5 +194,28 @@ fn no_step_can_get_more_rights() -> Test {
     bring(&mut client, &key)?;
     let rights = until_made(&host, &mut client, ".rights")?;
     assert_eq!(read(&rights), "NoNewPrivs:\t1\n");
+    Ok(())
+}
+
+/// The window of the test host has another name, as where it is built from a checkout.
+#[test]
+fn a_step_finds_the_windows_herdr_app() -> Test {
+    let mut host = Host::new()?;
+    let script = format!(
+        "{LOADS}command -v herdr-app >/dev/null && test -x ~/.local/bin/herdr-app || exit 3\n\
+         tail -1 ~/.local/bin/herdr-app > ~/.found\n"
+    );
+    let key = entry(&mut host, "notes", RUNS, &[("install.sh", &script)])?;
+    let mut client = host.attach()?;
+    bring(&mut client, &key)?;
+    let found = until_made(&host, &mut client, ".found")?;
+    let program = host.state("window/herdr-app");
+    assert_eq!(
+        read(&found),
+        format!("exec '{}' \"$@\"\n", program.display())
+    );
+    // It is none of the entry's own programs.
+    assert!(!host.path("home/.local/bin/herdr-app").exists());
+    assert!(!host.state("programs/herdr-app").exists());
     Ok(())
 }

@@ -17,6 +17,8 @@ use crate::{Error, Result};
 
 /// Herdr's folder in an entry's own home folder. Scripts that do not ask take this one.
 pub const APP: &str = ".config/herdr-app";
+/// Herdr's own programs. Nobody else is called so.
+pub const HERDRS: [&str; 4] = ["hc", "herdr", "herdr-app", "herdr-core"];
 /// Names that are looked at after the steps of one entry.
 const MOST_NAMES: usize = 300_000;
 /// Files and folders of a script that go into the home folder.
@@ -377,8 +379,7 @@ fn programs_in(bin: &Path) -> Vec<(String, PathBuf)> {
             let about = fs::metadata(&path).ok()?;
             let is_program = about.is_file() && about.permissions().mode() & 0o111 != 0;
             let name = entry.file_name().into_string().ok()?;
-            // Nobody but Herdr is called so.
-            let is_other = !["herdr", "herdr-app", "herdr-core", "hc"].contains(&name.as_str());
+            let is_other = !HERDRS.contains(&name.as_str());
             (is_program && is_other).then_some((name, path))
         })
         .collect();

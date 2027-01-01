@@ -1,16 +1,23 @@
 //! Running one step of an entry: as the person, in the entry's own folder, with a time
 //! limit and a log. `HOME` leads to a folder of the entry, so what a step installs for
-//! the user lies there. On Linux nothing below it can get more rights than it has; on
+//! the user lies there. It finds the programs that a shell of the person finds, Herdr's
+//! too. On Linux nothing below it can get more rights than it has; on
 //! macOS stand-ins for `sudo` and its like only come first in the `PATH`.
 
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::{
+        fs::PermissionsExt,
+        process::{CommandExt, ExitStatusExt},
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -19,11 +26,13 @@ use rustix::{
     fs::statvfs,
     process::{Pid, Signal, kill_process, kill_process_group},
 };
-use yebisu_gallery::shorten;
+use yebisu_gallery::{shorten, tools::Programs};
+
+use super::made::HERDRS;
 
 use crate::{
     Result,
-    processes::{self, Process},
+    processes::{self, MARK, Process},
 };
 
 const LOOK: Duration = Duration::from_millis(50);
@@ -86,6 +95,8 @@ const ADMINISTRATORS: [&str; 7] = [
     "doas", "pkexec", "run0", "su", "sudo", "sudoedit", "sudo-rs",
 ];
 
+static STEPS: AtomicU64 = AtomicU64::new(0);
+
 /// The step that runs now.
 struct Running {
     key: String,
@@ -97,6 +108,7 @@ struct Running {
 pub struct Runner {
     /// The person's.
     home: PathBuf,
+    /// Where the person's programs are, and after them Herdr's.
     path: OsString,
     /// The program that keeps the processes of a step together, where that is possible.
     keeper: Option<PathBuf>,
@@ -176,7 +188,7 @@ impl Runner {
             .is_some_and(|running| running.is_ended)
     }
 
-    fn environment(&self, job: &Job<'_>) -> Vec<(OsString, OsString)> {
+    fn environment(&self, job: &Job<'_>, mark: &str) -> Vec<(OsString, OsString)> {
         let taken = TAKEN
             .iter()
             .filter_map(|name| Some((*name, std::env::var_os(name)?)));
@@ -200,16 +212,18 @@ impl Runner {
             path.push(":");
             path.push(part);
         }
-        let own: [(&str, OsString); 18] = [
+        let own: [(&str, OsString); 21] = [
             ("BIN_DIR", bin.clone().into()),
             ("BUN_INSTALL_BIN", bin.clone().into()),
             ("BUN_INSTALL_GLOBAL_DIR", local.join("share/bun").into()),
             ("CARGO_INSTALL_ROOT", local.clone().into()),
             ("CI", "1".into()),
             ("DENO_INSTALL_ROOT", local.clone().into()),
+            ("DO_NOT_TRACK", "1".into()),
             ("GIT_TERMINAL_PROMPT", "0".into()),
             ("GOBIN", bin.clone().into()),
             ("HERDR_APP_HOME", job.app.into()),
+            ("HERDR_APP_NO_UPDATE", "1".into()),
             ("HERDR_TELEMETRY", "0".into()),
             ("HOME", home.into()),
             ("INSTALL_DIR", bin.clone().into()),
@@ -218,13 +232,14 @@ impl Runner {
             ("PIP_DISABLE_PIP_VERSION_CHECK", "1".into()),
             ("PYTHONPATH", home.join("python").into()),
             ("TERM", "dumb".into()),
+            (MARK, mark.into()),
             ("npm_config_prefix", local.clone().into()),
         ];
         let all = taken.chain(kept).chain(own);
         all.map(|(name, value)| (name.into(), value)).collect()
     }
 
-    fn spawn(&self, job: &Job<'_>, log: &File) -> Result<Child> {
+    fn spawn(&self, job: &Job<'_>, mark: &str, log: &File) -> Result<Child> {
         let mut command = match &self.keeper {
             #[cfg(target_os = "linux")]
             Some(keeper) => {
@@ -237,7 +252,7 @@ impl Runner {
         command
             .args(["-c", job.script])
             .env_clear()
-            .envs(self.environment(job))
+            .envs(self.environment(job, mark))
             .current_dir(job.folder)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
@@ -250,6 +265,8 @@ impl Runner {
     pub fn run(&self, job: &Job<'_>, say: &dyn Fn(&str)) -> std::result::Result<(), String> {
         let failed = |error: &dyn std::fmt::Display| error.to_string();
         refuse_administrators(job.never).map_err(|error| failed(&error))?;
+        let bin = job.home.join(".local/bin");
+        bring_herdr(&bin, &Programs::new(&self.path)).map_err(|error| failed(&error))?;
         let mut log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -259,7 +276,10 @@ impl Runner {
         let head = format!("\n== in {shown}\n{}\n--\n", job.script);
         let _ = log.write_all(head.as_bytes());
         let start = log.metadata().map_or(0, |about| about.len());
-        let mut child = self.spawn(job, &log).map_err(|error| failed(&error))?;
+        let count = STEPS.fetch_add(1, Ordering::Relaxed);
+        let mark = format!("step-{}-{count}", std::process::id());
+        let child = self.spawn(job, &mark, &log);
+        let mut child = child.map_err(|error| failed(&error))?;
         let id = i32::try_from(child.id()).unwrap_or_default();
         // Without a keeper what leaves the group is only known while its parent runs.
         let mut below = Vec::new();
@@ -304,9 +324,13 @@ impl Runner {
             look(&mut below);
             self.kill(&mut child);
         }
-        if self.keeper.is_none() {
-            end_group(id);
+        // A keeper ends with a code. If a signal ended it, which a step can send, it took
+        // nothing with it, and what was below it is known by its group and its mark.
+        let was_forced = child.wait().is_ok_and(|status| status.signal().is_some());
+        if self.keeper.is_none() || was_forced {
+            processes::end_group(id, LOOK * 4);
             processes::end(&below);
+            processes::end_found(|| processes::marked(&mark));
         }
         ended.map_err(|why: String| {
             let said = last_lines(job.log, start, SAID_LINES).join("\n");
@@ -346,15 +370,27 @@ impl Runner {
     }
 }
 
-/// What a step that is over left in its group.
-fn end_group(id: i32) {
-    let Some(id) = Pid::from_raw(id).filter(|_| id > 1) else {
-        return;
-    };
-    if kill_process_group(id, Signal::TERM).is_ok() {
-        thread::sleep(LOOK * 4);
-        let _ = kill_process_group(id, Signal::KILL);
+/// Herdr is installed into `~/.local/bin`, so scripts look for it there. What is on the
+/// `PATH` gets a small script of its name in the folder of the entry. No link: who writes
+/// over one would write into the person's program.
+fn bring_herdr(bin: &Path, here: &Programs) -> Result<()> {
+    for name in HERDRS {
+        let to = bin.join(name);
+        // A step may have brought one.
+        if to.symlink_metadata().is_ok() {
+            continue;
+        }
+        let Some(program) = here.find(name) else {
+            continue;
+        };
+        let program = program.to_string_lossy().replace('\'', "'\\''");
+        yebisu_gallery::write(
+            &to,
+            format!("#!/bin/sh\nexec '{program}' \"$@\"\n").as_bytes(),
+        )?;
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o755))?;
     }
+    Ok(())
 }
 
 /// Programs in front of all others that only say no.

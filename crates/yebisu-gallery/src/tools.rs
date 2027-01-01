@@ -140,13 +140,17 @@ impl Programs {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        !name.contains('/')
-            && self.0.iter().any(|folder| {
-                folder
-                    .join(name)
-                    .metadata()
-                    .is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0)
-            })
+        self.find(name).is_some()
+    }
+
+    /// The one that a shell would start.
+    pub fn find(&self, name: &str) -> Option<PathBuf> {
+        let is_program = |path: &PathBuf| {
+            path.metadata()
+                .is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0)
+        };
+        let mut all = self.0.iter().map(|folder| folder.join(name));
+        all.find(is_program).filter(|_| !name.contains('/'))
     }
 
     pub fn path(&self) -> OsString {

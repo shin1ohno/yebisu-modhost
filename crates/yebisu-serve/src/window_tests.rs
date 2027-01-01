@@ -139,6 +139,43 @@ fn a_window_that_ends_starts_again_and_ends_when_told() -> Test {
     Ok(())
 }
 
+/// What a mod started goes with the window too if it ended the keeper by force: what is in
+/// the group of that, and what has the mark.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_window_that_loses_its_keeper_leaves_nothing() -> Test {
+    let root = tempfile::tempdir()?;
+    let keeper = root.path().join("keeper");
+    fs::write(&keeper, "#!/bin/sh\nshift\n\"$@\" &\nwait\n")?;
+    fs::set_permissions(&keeper, fs::Permissions::from_mode(0o755))?;
+    let file = |name: &str| root.path().join(name);
+    let ticks = |name: &str| {
+        let file = file(name);
+        format!("while sleep 0.05; do echo x >> {}; done", file.display())
+    };
+    let script = format!(
+        "[ -e {0} ] && {{ {LISTEN}; }}\ntouch {0}\n(env -u {MARK} sh -c '{1}' &)\n\
+         setsid sh -c '{2}' &\nsleep 0.4; kill -9 $PPID; {LISTEN}",
+        file("again").display(),
+        ticks("group"),
+        ticks("marked"),
+    );
+    let window = window(root.path(), &script)?.kept_by(keeper);
+    let thread = window.start()?;
+    assert_eq!(
+        window.wait(LONG, |state| *state == State::Ready(2)),
+        State::Ready(2)
+    );
+    let read = || ["group", "marked"].map(|name| fs::read_to_string(file(name)));
+    let then = read().map(std::result::Result::unwrap_or_default);
+    thread::sleep(Duration::from_millis(400));
+    assert!(then.iter().all(|ticks| !ticks.is_empty()), "{then:?}");
+    assert_eq!(read().map(std::result::Result::unwrap_or_default), then);
+    window.end();
+    thread.join().map_err(|_| "the thread failed")?;
+    Ok(())
+}
+
 #[test]
 fn one_that_ends_at_once_is_given_up_until_someone_asks() -> Test {
     let root = tempfile::tempdir()?;
