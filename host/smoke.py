@@ -124,10 +124,15 @@ def status():
 
 def window_id(serve):
     shown = run("ps", "-A", "-ww", "-o", "pid=,ppid=,comm=").splitlines()
+    parents = {int(process): int(parent) for process, parent, _ in (line.split(None, 2) for line in shown)}
     for line in shown:
-        process, parent, name = line.split(None, 2)
+        process, _, name = line.split(None, 2)
         # Under Herdr's own name, which mods look for.
-        if int(parent) == serve and Path(name.strip()).name == "herdr-app":
+        if Path(name.strip()).name != "herdr-app":
+            continue
+        # On Linux a keeper of orphans stands between the two.
+        above = parents[int(process)]
+        if serve in (above, parents.get(above)):
             return int(process)
     raise Failed("the resident program has no window\n" + "\n".join(shown))
 
