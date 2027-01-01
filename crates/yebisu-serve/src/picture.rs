@@ -20,6 +20,15 @@ pub struct Picture {
     viewport: Viewport,
 }
 
+/// What a client still sees of a window that is not there any more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    /// The windows that it takes for open.
+    pub windows: Vec<u32>,
+    /// Epoch and number of the last picture; nothing if this epoch has none.
+    pub frame: Option<(u32, u32)>,
+}
+
 /// Reads along with what passes between the window and its client.
 #[derive(Default)]
 pub struct Album(Mutex<Shown>);
@@ -32,6 +41,8 @@ struct Shown {
     decoder: Option<FrameDecoder>,
     /// The title of each open main window.
     titles: Vec<(u32, String)>,
+    /// What the client would be left with.
+    memory: Memory,
     last: Option<Picture>,
 }
 
@@ -49,12 +60,26 @@ impl Album {
         shown.client = client;
         shown.decoder = FrameDecoder::starting_at(epoch, viewport).ok();
         shown.titles.clear();
+        shown.memory = Memory::default();
+    }
+
+    /// The window hung up on this client. What the client still sees of it.
+    pub fn leave(&self, client: u64) -> Memory {
+        let mut shown = self.shown();
+        if client != shown.client {
+            return Memory::default();
+        }
+        shown.titles.clear();
+        std::mem::take(&mut shown.memory)
     }
 
     /// The client started another epoch. Call it before the host hears of it.
     pub fn begin(&self, client: u64, epoch: u32, viewport: Option<Viewport>) {
         let mut shown = self.shown();
         let is_current = client == shown.client;
+        if is_current {
+            shown.memory.frame = None;
+        }
         let Some(decoder) = shown.decoder.as_mut().filter(|_| is_current) else {
             return;
         };
@@ -78,6 +103,7 @@ impl Album {
             Ok(Update::Frame(frame)) => {
                 let viewport = decoder.viewport();
                 let window = frame.scene.window;
+                shown.memory.frame = Some((decoder.epoch(), frame.id));
                 let title = shown.titles.iter().find(|(open, _)| *open == window);
                 if let Some((_, title)) = title {
                     shown.last = Some(Picture {
@@ -93,9 +119,13 @@ impl Album {
                 if main {
                     shown.titles.push((win, title));
                 }
+                if !shown.memory.windows.contains(&win) {
+                    shown.memory.windows.push(win);
+                }
             }
             Ok(Update::Control(HostControl::Closed { win })) => {
                 shown.titles.retain(|(open, _)| *open != win);
+                shown.memory.windows.retain(|open| *open != win);
             }
             Ok(_) => {}
             Err(_) => shown.decoder = None,
@@ -110,8 +140,9 @@ impl Album {
 }
 
 impl Picture {
-    /// The messages that show it to a client in this epoch.
-    pub fn to_bytes(&self, epoch: u32) -> Result<Vec<u8>> {
+    /// The messages that show it to a client in this epoch, and what it is then
+    /// left with.
+    pub fn to_bytes(&self, epoch: u32) -> Result<(Vec<u8>, Memory)> {
         let window = HostControl::Window {
             win: self.window,
             title: self.title.clone(),
@@ -121,8 +152,13 @@ impl Picture {
         let mut encoder = FrameEncoder::new(epoch, self.viewport)?;
         encoder.set_main(self.window);
         let picture = encoder.encode(&self.frame.scene, &self.frame.notes)?;
-        out.extend(picture.unwrap_or_default().bytes);
-        Ok(out)
+        let picture = picture.unwrap_or_default();
+        out.extend(picture.bytes);
+        let memory = Memory {
+            windows: vec![self.window],
+            frame: picture.frame.map(|frame| (epoch, frame)),
+        };
+        Ok((out, memory))
     }
 }
 

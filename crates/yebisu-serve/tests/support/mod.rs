@@ -176,6 +176,17 @@ impl Host {
         Ok(fs::remove_file(self.state("index/state.json"))?)
     }
 
+    /// From now on the window takes three seconds to start.
+    pub fn slow_down(&self) -> Test {
+        let program = self.path("parts/yebisu-window");
+        let script = fs::read_to_string(&program)?;
+        let slow = script.replace("'') exec", "'') sleep 3; exec");
+        if slow == script {
+            return Err("the script of the window is another one".into());
+        }
+        Ok(fs::write(program, slow)?)
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_yebisu-serve"));
         command

@@ -329,7 +329,8 @@ impl Guide {
                         }
                         last = count;
                         has_said_hello = true;
-                        self.client.lead_here();
+                        let memory = self.house.album.leave(self.client.id);
+                        self.client.lead_here(memory);
                         continue;
                     }
                     // It listened a moment ago, so it ends.

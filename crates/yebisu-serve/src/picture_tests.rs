@@ -77,7 +77,13 @@ fn the_last_picture_can_be_shown_to_another_client() -> Test {
 
     let mut other = FrameDecoder::starting_at(9, SIZE)?;
     let mut got = Vec::new();
-    for message in messages(&picture.to_bytes(9)?)? {
+    let (bytes, memory) = picture.to_bytes(9)?;
+    let left = Memory {
+        windows: vec![3],
+        frame: Some((9, 1)),
+    };
+    assert_eq!(memory, left);
+    for message in messages(&bytes)? {
         got.push(other.apply(&message)?);
     }
     assert_eq!(got.first(), Some(&Update::Control(window("Herdr"))));
@@ -117,5 +123,47 @@ fn it_follows_epochs_and_forgets_strangers() -> Test {
     };
     album.see(1, &broken);
     assert!(album.last(small).is_some());
+    Ok(())
+}
+
+/// What the client still takes for open when the window has gone.
+#[test]
+fn it_knows_what_a_client_is_left_with() -> Test {
+    let album = Album::default();
+    album.open(1, 1, SIZE);
+    show(&album, 1, &window("Herdr").to_bytes(1)?)?;
+    let popup = HostControl::Window {
+        win: 4,
+        title: String::new(),
+        main: false,
+    };
+    show(&album, 1, &popup.to_bytes(1)?)?;
+    show(&album, 1, &HostControl::Closed { win: 4 }.to_bytes(1)?)?;
+    let mut host = FrameEncoder::new(1, SIZE)?;
+    host.set_main(3);
+    for (at, line) in ["a", "b"].into_iter().enumerate() {
+        let encoded = host.encode(&scene(SIZE), &notes(line))?.ok_or("nothing")?;
+        show(&album, 1, &encoded.bytes)?;
+        assert!(at > 0 || encoded.frame == Some(1));
+    }
+    assert_eq!(album.leave(0), Memory::default());
+    let left = album.leave(1);
+    assert_eq!(left.windows, [3]);
+    assert!(left.frame >= Some((1, 1)), "{left:?}");
+    assert_eq!(album.leave(1), Memory::default());
+
+    // The picture of an epoch that is over does not count.
+    album.open(2, 1, SIZE);
+    show(&album, 2, &window("Herdr").to_bytes(1)?)?;
+    let mut host = FrameEncoder::new(1, SIZE)?;
+    host.set_main(3);
+    let encoded = host.encode(&scene(SIZE), &notes("a"))?.ok_or("nothing")?;
+    show(&album, 2, &encoded.bytes)?;
+    album.begin(2, 2, None);
+    let left = Memory {
+        windows: vec![3],
+        frame: None,
+    };
+    assert_eq!(album.leave(2), left);
     Ok(())
 }

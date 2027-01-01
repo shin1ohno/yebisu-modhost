@@ -247,6 +247,34 @@ fn yebisu_dials_again_when_the_window_was_ended_and_keeps_its_picture() -> Test 
     Ok(())
 }
 
+/// While the window starts again its last picture is a memory: dimmed and without
+/// input. The new one takes its place without the person.
+#[test]
+fn a_picture_without_a_window_does_not_look_live() -> Test {
+    let host = Host::new()?;
+    let mut ipad = Ipad::new(&host)?;
+    ipad.until("a picture", |ipad| ipad.is_live_with("layout main: 0 taps"))?;
+    host.slow_down()?;
+    let is_memory = |ipad: &Ipad| {
+        let has_picture = ipad.texts().iter().any(|line| line.contains("layout main"));
+        let has_window = !ipad.screen.windows().is_empty();
+        ipad.status == Status::Online && has_picture && !ipad.screen.is_live() && !has_window
+    };
+    ipad.tap("crash")?;
+    ipad.until("the memory", is_memory)?;
+    assert_eq!(ipad.dials(), 1);
+
+    // One that comes meanwhile gets the same picture, and the same word about it.
+    let mut other = Ipad::new(&host)?;
+    other.until("the memory", is_memory)?;
+    assert_eq!(other.dials(), 1);
+    other.until("the new window", |ipad| {
+        ipad.is_live_with("layout main: 0 taps")
+    })?;
+    assert_eq!((other.dials(), other.faults), (2, vec![Fault::Closed]));
+    Ok(())
+}
+
 #[test]
 fn a_second_ipad_takes_over_and_the_first_one_waits_for_its_person() -> Test {
     let host = Host::new()?;

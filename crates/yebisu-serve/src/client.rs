@@ -15,7 +15,7 @@ use std::{
 
 use yebisu_scene_wire::{ClientControl, ClientMessage, GalleryAnswer, HostControl, Viewport};
 
-use crate::{Result, sign::Sign};
+use crate::{Result, picture::Memory, sign::Sign};
 
 /// Messages on their way to the client. A full queue slows the window down,
 /// which sends only a few pictures ahead anyway.
@@ -42,6 +42,10 @@ struct Route {
     /// The client got a picture in this epoch that no window of now sent. So the
     /// numbers of its frames are used, and a window would use them again.
     has_picture: bool,
+    /// Epoch and number of the last picture that the client took.
+    acknowledged: Option<(u32, u32)>,
+    /// A picture without a window, which the client does not know yet.
+    memory: Option<Memory>,
 }
 
 /// What the client said about itself, as a hello of now.
@@ -130,6 +134,8 @@ impl Client {
             route: Mutex::new(Route {
                 way: Way::Here,
                 has_picture: false,
+                acknowledged: None,
+                memory: None,
             }),
             questions: AtomicUsize::new(0),
             is_closed: AtomicBool::new(false),
@@ -213,8 +219,28 @@ impl Client {
         greeting.update(message, epoch);
         let has_begun = greeting.epoch != before;
         drop(greeting);
+        let mut route = lock(&self.route);
         if has_begun {
-            lock(&self.route).has_picture = false;
+            route.has_picture = false;
+            // Nobody waits for the picture of an epoch that is over.
+            if let Some(memory) = &mut route.memory {
+                memory.frame = None;
+            }
+        }
+        if let ClientMessage::Ack(frame) = message {
+            route.acknowledged = route.acknowledged.max(Some((epoch, *frame)));
+        }
+        self.tell_of_memory(&mut route);
+    }
+
+    /// Says that the windows are closed once the client has their last picture: then
+    /// the picture stays on its screen and does not look live. Before, it would drop
+    /// the picture with the window.
+    fn tell_of_memory(&self, route: &mut Route) {
+        let acknowledged = route.acknowledged;
+        let seen = route.memory.take_if(|it| it.frame <= acknowledged);
+        for win in seen.into_iter().flat_map(|memory| memory.windows) {
+            self.send(&HostControl::Closed { win });
         }
     }
 
@@ -232,13 +258,14 @@ impl Client {
     }
 
     /// Shows a picture of ours, unless a window has taken over.
-    pub fn show(&self, picture: impl FnOnce(&Greeting) -> Option<Vec<u8>>) {
+    pub fn show(&self, picture: impl FnOnce(&Greeting) -> Option<(Vec<u8>, Memory)>) {
         let mut route = lock(&self.route);
         if !matches!(route.way, Way::Here) || route.has_picture {
             return;
         }
-        if let Some(bytes) = picture(&self.greeting()) {
+        if let Some((bytes, memory)) = picture(&self.greeting()) {
             route.has_picture = true;
+            route.memory = Some(memory);
             self.send_bytes(bytes);
         }
     }
@@ -261,8 +288,12 @@ impl Client {
         Ok(true)
     }
 
-    pub fn lead_here(&self) {
-        lock(&self.route).way = Way::Here;
+    /// The window hung up and left the client with this.
+    pub fn lead_here(&self, memory: Memory) {
+        let mut route = lock(&self.route);
+        route.way = Way::Here;
+        route.memory = Some(memory);
+        self.tell_of_memory(&mut route);
     }
 }
 

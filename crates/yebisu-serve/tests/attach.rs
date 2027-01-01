@@ -6,7 +6,7 @@ mod support;
 use std::time::Duration;
 
 use support::{Host, client::Test};
-use yebisu_scene_wire::{GalleryAnswer, GalleryAsk, HostControl};
+use yebisu_scene_wire::{ClientControl, GalleryAnswer, GalleryAsk, HostControl};
 
 /// The stand-in. `yebisu-window` of the test host is a script that runs it.
 #[test]
@@ -110,6 +110,40 @@ fn a_window_that_crashed_comes_back_and_its_last_picture_bridges_the_gap() -> Te
     Ok(())
 }
 
+/// A picture without a window must not look live, and a client that hears of it too
+/// early would drop the picture with the window.
+#[test]
+fn a_kept_picture_is_closed_once_the_client_has_it() -> Test {
+    let mut host = Host::new()?;
+    let mut client = host.attach()?;
+    client.until_text("layout main: 0 taps")?;
+    host.slow_down()?;
+    let closed = HostControl::Closed { win: 1 };
+    client.tap("crash")?;
+    client.until("the end of the window", |client| {
+        client.heard.contains(&closed)
+    })?;
+
+    // The same for one that comes meanwhile.
+    let mut other = host.attach()?;
+    other.is_slow = true;
+    other.until_text("layout main: 0 taps")?;
+    // No other message counts for it.
+    other.send(ClientControl::Ping { n: 2 })?;
+    other.watch(Duration::from_millis(500))?;
+    assert!(!other.heard.contains(&closed), "{:?}", other.heard);
+    other.catch_up()?;
+    other.until("the end of the window", |other| {
+        other.heard.contains(&closed)
+    })?;
+    // It dials for the new window by itself: nothing looks like a fault.
+    other.until("the end", |other| other.is_over)?;
+    assert!(!other.heard.iter().any(is_error), "{:?}", other.heard);
+    let count = other.heard.iter().filter(|it| **it == closed).count();
+    assert_eq!(count, 1);
+    host.attach()?.until_text("layout main: 0 taps")
+}
+
 /// The last picture and the first one of a window that comes up now have the same
 /// number, so one client never gets both.
 #[test]
@@ -122,12 +156,7 @@ fn no_frame_has_the_number_of_another_one() -> Test {
         let mut all = client.pictures.values();
         all.any(|frame| frame.scene.width == 1000)
     })?;
-    // From now on a window takes a while to start.
-    let program = host.path("parts/yebisu-window");
-    let script = std::fs::read_to_string(&program)?;
-    let slow = script.replace("'') exec", "'') sleep 3; exec");
-    assert_ne!(slow, script);
-    std::fs::write(program, slow)?;
+    host.slow_down()?;
     client.tap("crash")?;
     client.watch(Duration::from_millis(500))?;
     // The last picture does not fit this client at first.

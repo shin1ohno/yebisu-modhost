@@ -38,6 +38,9 @@ pub struct Client {
     /// The newest picture of each open window; the last one lies on top.
     pub pictures: BTreeMap<u32, Frame>,
     pub is_over: bool,
+    /// Keeps to itself which pictures it has, as one that has not painted yet.
+    pub is_slow: bool,
+    unsaid: Vec<u8>,
     /// Everything that was no picture and no answer.
     pub heard: Vec<HostControl>,
     answers: Vec<(u32, GalleryAnswer)>,
@@ -70,6 +73,8 @@ impl Client {
             decoder: FrameDecoder::starting_at(epoch, SIZE)?,
             pictures: BTreeMap::new(),
             is_over: false,
+            is_slow: false,
+            unsaid: Vec::new(),
             heard: Vec::new(),
             answers: Vec::new(),
             last_id: 0,
@@ -108,6 +113,13 @@ impl Client {
         Ok(input.flush()?)
     }
 
+    /// Has painted the last picture at last.
+    pub fn catch_up(&mut self) -> Test {
+        self.is_slow = false;
+        let bytes = std::mem::take(&mut self.unsaid);
+        self.send_bytes(&bytes)
+    }
+
     /// Takes in what comes until `is` holds.
     pub fn until(&mut self, what: &str, is: impl Fn(&Self) -> bool) -> Test {
         let start = Instant::now();
@@ -144,7 +156,11 @@ impl Client {
         match self.decoder.apply(&message)? {
             Update::Frame(frame) => {
                 let bytes = self.decoder.acknowledgement(&frame)?;
-                let _ = self.send_bytes(&bytes);
+                if self.is_slow {
+                    self.unsaid = bytes;
+                } else {
+                    let _ = self.send_bytes(&bytes);
+                }
                 self.pictures.insert(frame.scene.window, frame);
             }
             Update::Control(HostControl::Gallery { id, answer }) => self.answers.push((id, answer)),
