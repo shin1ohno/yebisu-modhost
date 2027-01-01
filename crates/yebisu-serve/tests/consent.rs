@@ -164,6 +164,8 @@ fn what_a_script_leaves_in_the_home_folder_is_told() -> Test {
     let notes = bring(&mut client, &key)?;
     let facts = install(&mut client, &key).err();
     assert!(facts.is_some(), "it asked again");
+    // It came in again, so the window ended, and with it the link.
+    let mut client = host.attach()?;
     let key_of = key.clone();
     let ask = GalleryAsk::Details { key: key_of };
     let GalleryAnswer::Details { facts, .. } = client.gallery(ask)?.0 else {
