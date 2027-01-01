@@ -135,6 +135,16 @@ fn programs_in_a_group_of_their_own_are_ended() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// What stands for the core below. The program of these tests has the name of the
+/// core's variable in it, as the real one has.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "is a program of the next test"]
+fn core_program() -> Result<(), Box<dyn Error>> {
+    Command::new("sleep").arg("300").status()?;
+    Ok(())
+}
+
 /// A program with a name and a folder like the core's, and one below it.
 #[cfg(target_os = "macos")]
 #[test]
@@ -143,10 +153,12 @@ fn the_core_is_known_by_its_name_whatever_its_folder() -> Result<(), Box<dyn Err
     let folder = root.path().join("Herdr Core.app/Contents/MacOS");
     std::fs::create_dir_all(&folder)?;
     let program = folder.join("herdr-core");
-    std::os::unix::fs::symlink("/bin/bash", &program)?;
+    std::os::unix::fs::symlink(std::env::current_exe()?, &program)?;
     let mut window = Command::new("sh")
-        .args(["-c", "\"$0\" -c 'sleep 300; true' & sleep 300; true"])
+        .args(["-c", "\"$0\" --exact \"$1\" --ignored & sleep 300; true"])
         .arg(&program)
+        .arg("processes::tests::core_program")
+        .stdout(Stdio::null())
         .process_group(0)
         .spawn()?;
     let id = i32::try_from(window.id())?;
