@@ -1,6 +1,7 @@
 //! Running one step of an entry: as the person, in the entry's own folder, with a time
 //! limit and a log. `HOME` leads to a folder of the entry, so what a step installs for
-//! the user lies there, and nobody gives it the rights of an administrator.
+//! the user lies there. On Linux nothing below it can get more rights than it has; on
+//! macOS stand-ins for `sudo` and its like only come first in the `PATH`.
 
 use std::{
     ffi::OsString,
