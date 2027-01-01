@@ -10,6 +10,12 @@ pub enum Error {
     /// A folder of an entry is larger than any mod needs.
     #[error("{} is too large to install", .0.display())]
     TooLarge(PathBuf),
+    /// No entry of the gallery brings so many.
+    #[error("it brings {0} mods, more than this host installs at once")]
+    TooMany(usize),
+    /// Something writes into the app home all the time.
+    #[error("Herdr's folder changes all the time, so nothing can be installed")]
+    Restless,
     /// A file of an entry has its place where another one is.
     #[error("{0} is already there from something else, so this entry would use that one")]
     Taken(String),

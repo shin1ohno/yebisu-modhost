@@ -5,8 +5,10 @@
 //! last, each renamed into place whole: the layouts that show them exist by
 //! then, so the app docks nothing by itself.
 
+mod job;
 mod keys;
 mod rename;
+mod stage;
 
 use std::{
     collections::BTreeSet,
@@ -16,27 +18,17 @@ use std::{
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-pub use rename::rename_text;
+pub use stage::{MOST_TRIES, Staged};
 
 use crate::{
-    Error, Result,
+    Result,
     disk::{self, files_in},
-    place::{
-        ModFolder, Plan, Shipped, Way,
-        files::{hash_file, names},
-        json::{self, Dict},
-        layout::{Part, SIDES},
-        slug, text,
-        window::build,
-    },
-    tree::Tree,
+    place::{Shipped, files::names, json::Dict},
 };
 
 /// Layouts the app has by itself.
-const SHIPPED_LAYOUTS: [&str; 3] = ["main", "terminals", "win98"];
+pub const SHIPPED_LAYOUTS: [&str; 3] = ["main", "terminals", "win98"];
 
 /// What one entry added to the home.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -136,13 +128,13 @@ impl Home {
         self.0.join("themes").join(format!("{name}.json"))
     }
 
-    fn stage(&self) -> PathBuf {
-        self.0.join(".gallery-stage")
+    fn keys_file(&self) -> PathBuf {
+        self.0.join("keys.json")
     }
 
     /// Undoes what was cut short. Call it before anything else.
     pub fn repair(&self) -> Result<Vec<String>> {
-        disk::remove(&self.stage())?;
+        disk::remove(&self.stage_folder())?;
         let records = self.records()?;
         let broken: Vec<String> = records
             .into_iter()
@@ -155,15 +147,14 @@ impl Home {
         Ok(broken)
     }
 
-    /// Puts aside the mods that no entry brought and Herdr does not ship: the
-    /// person's own, and what mods wrote there. Returns their names.
+    /// Puts aside every mod that no entry brought: the person's own, what mods wrote
+    /// there, and those that Herdr ships. It writes these anew when it starts, and
+    /// one that a mod changed it would keep as `<name>-edited` and run. Returns the
+    /// names of the others.
     pub fn set_aside(&self, shipped: &Shipped) -> Result<Vec<String>> {
         let records = self.records()?;
         let all = records.values().flat_map(|record| record.mods.values());
-        let known: BTreeSet<&str> = all
-            .map(|one| one.to.as_str())
-            .chain(shipped.mods.iter().map(String::as_str))
-            .collect();
+        let known: BTreeSet<&str> = all.map(|one| one.to.as_str()).collect();
         let mut others = names(&self.0.join("mods"));
         others.retain(|name| !known.contains(name.as_str()));
         for name in &others {
@@ -172,16 +163,27 @@ impl Home {
             let to = self.aside().join(free_name(name.clone(), "again", &taken));
             fs::rename(self.mod_folder(name), to)?;
         }
+        others.retain(|name| !shipped.mods.contains(name));
         Ok(others)
     }
 
     /// Brings back what was put aside, unless its name is taken by now.
-    pub fn bring_back(&self) -> Result<()> {
+    pub fn bring_back(&self, shipped: &Shipped) -> Result<()> {
         for name in names(&self.aside()) {
-            let to = self.mod_folder(&name);
+            let from = self.aside().join(&name);
+            let mut to = self.mod_folder(&name);
+            if to.exists() && shipped.mods.contains(&name) {
+                if disk::is_same(&from, &to)? {
+                    disk::remove(&from)?;
+                    continue;
+                }
+                // What Herdr does with one that somebody changed.
+                let taken = names(&self.0.join("mods")).into_iter().collect();
+                to = self.mod_folder(&free_name(format!("{name}-edited"), "again", &taken));
+            }
             if !to.exists() {
                 fs::create_dir_all(self.0.join("mods"))?;
-                fs::rename(self.aside().join(&name), to)?;
+                fs::rename(from, to)?;
             }
         }
         // Stays as long as something is in it.
@@ -193,66 +195,6 @@ impl Home {
         self.0.join("mods-stopped")
     }
 
-    /// Installs a plan in the place of what the same entry had before.
-    pub fn install(&self, plan: &Plan, shipped: &Shipped, docking: Docking) -> Result<Record> {
-        for folder in ["mods", "layouts", "themes"] {
-            fs::create_dir_all(self.0.join(folder))?;
-        }
-        self.remove(&plan.id)?;
-        let installed = self.install_new(plan, shipped, docking);
-        if installed.is_err() {
-            disk::remove(&self.stage())?;
-            self.remove(&plan.id)?;
-        }
-        installed
-    }
-
-    fn install_new(&self, plan: &Plan, shipped: &Shipped, docking: Docking) -> Result<Record> {
-        let mut records = self.records()?;
-        let job = Job::new(self, plan, shipped, &records)?;
-        self.copy_mods(plan, &job, docking)?;
-        let mut record = job.record.clone();
-        record.pending = true;
-        records.insert(plan.id.clone(), record);
-        self.keep(&records)?;
-        for (path, bytes) in &job.texts {
-            disk::write(path, bytes)?;
-        }
-        for (from, to) in &job.copies {
-            if let Some(folder) = to.parent() {
-                fs::create_dir_all(folder)?;
-            }
-            fs::copy(from, to)?;
-        }
-        for info in job.record.mods.values().filter(|info| !info.shared) {
-            fs::rename(self.stage().join(&info.to), self.mod_folder(&info.to))?;
-        }
-        disk::remove(&self.stage())?;
-        if let Some(keys) = &job.keys {
-            disk::write_json(&self.0.join("keys.json"), keys)?;
-        }
-        records.insert(plan.id.clone(), job.record.clone());
-        self.keep(&records)?;
-        Ok(job.record)
-    }
-
-    /// Copies the mods beside the home's own ones, with their new names.
-    fn copy_mods(&self, plan: &Plan, job: &Job<'_>, docking: Docking) -> Result<()> {
-        disk::remove(&self.stage())?;
-        for (name, folder) in &plan.mods {
-            let Some(info) = job.record.mods.get(name).filter(|info| !info.shared) else {
-                continue;
-            };
-            let to = self.stage().join(&info.to);
-            folder.files.copy(&to)?;
-            for (from, renamed) in job.mods.iter().filter(|(from, to)| from != to) {
-                rename_in(&to, from, renamed)?;
-            }
-            undock(folder, &to, docking)?;
-        }
-        Ok(())
-    }
-
     /// Takes out everything the entry added. The data its mods kept, in
     /// `data/<mod>`, is the person's and stays.
     pub fn remove(&self, id: &str) -> Result<Option<Record>> {
@@ -260,34 +202,41 @@ impl Home {
         let Some(record) = records.shift_remove(id) else {
             return Ok(None);
         };
-        keys::remove(&self.0.join("keys.json"), &record.keys)?;
-        for name in record.layouts.values() {
-            disk::remove(&self.layout_file(name))?;
-            let state = self.0.join("layouts/.state").join(format!("{name}.json"));
-            disk::remove(&state)?;
-        }
-        for info in record.mods.values() {
-            let mut others = records.values().flat_map(|record| record.mods.values());
-            if !others.any(|other| other.to == info.to) {
-                disk::remove(&self.mod_folder(&info.to))?;
-            }
-        }
-        for name in record.themes.keys() {
-            if !records
-                .values()
-                .any(|other| other.themes.contains_key(name))
-            {
-                disk::remove(&self.theme_file(name))?;
-            }
+        keys::remove(&self.keys_file(), &record)?;
+        for path in self.belongings(&record, &records) {
+            disk::remove(&path)?;
         }
         for file in &record.assets {
-            if !records.values().any(|other| other.assets.contains(file)) {
-                disk::remove(&self.0.join(file))?;
-                self.remove_empty_folders(file)?;
-            }
+            self.remove_empty_folders(file)?;
         }
         self.keep(&records)?;
         Ok(Some(record))
+    }
+
+    /// The files and folders that go with an entry, as far as no other needs them.
+    fn belongings(&self, record: &Record, others: &Records) -> Vec<PathBuf> {
+        let is_free = |is_used: &dyn Fn(&Record) -> bool| !others.values().any(is_used);
+        let mut all = Vec::new();
+        for name in record.layouts.values() {
+            all.push(self.layout_file(name));
+            all.push(self.0.join("layouts/.state").join(format!("{name}.json")));
+        }
+        for info in record.mods.values() {
+            if is_free(&|other| other.mods.values().any(|other| other.to == info.to)) {
+                all.push(self.mod_folder(&info.to));
+            }
+        }
+        for name in record.themes.keys() {
+            if is_free(&|other| other.themes.contains_key(name)) {
+                all.push(self.theme_file(name));
+            }
+        }
+        for file in &record.assets {
+            if is_free(&|other| other.assets.contains(file)) {
+                all.push(self.0.join(file));
+            }
+        }
+        all
     }
 
     /// Takes the entry's keys out again and keeps the rest of it, for when Herdr
@@ -295,7 +244,7 @@ impl Home {
     pub fn drop_keys(&self, id: &str) -> Result<()> {
         let mut records = self.records()?;
         if let Some(record) = records.get_mut(id) {
-            keys::remove(&self.0.join("keys.json"), &record.keys)?;
+            keys::remove(&self.keys_file(), record)?;
             record.keys.clear();
             self.keep(&records)?;
         }
@@ -322,17 +271,6 @@ impl Home {
     }
 }
 
-/// Everything about to be written, worked out before the first change.
-struct Job<'a> {
-    home: &'a Home,
-    record: Record,
-    /// New names by old ones.
-    mods: IndexMap<String, String>,
-    texts: Vec<(PathBuf, Vec<u8>)>,
-    copies: Vec<(PathBuf, PathBuf)>,
-    keys: Option<Value>,
-}
-
 /// The first free name: with the owner, then with a number.
 fn free_name(name: String, owner: &str, taken: &BTreeSet<String>) -> String {
     if !taken.contains(&name) {
@@ -346,411 +284,6 @@ fn free_name(name: String, owner: &str, taken: &BTreeSet<String>) -> String {
         free = format!("{owned}-{count}");
     }
     free
-}
-
-impl<'a> Job<'a> {
-    fn new(home: &'a Home, plan: &Plan, shipped: &Shipped, records: &Records) -> Result<Self> {
-        let mut job = Self {
-            home,
-            record: Record {
-                notes: plan.notes.clone(),
-                ..Record::default()
-            },
-            mods: IndexMap::new(),
-            texts: Vec::new(),
-            copies: Vec::new(),
-            keys: None,
-        };
-        let owner = slug(&plan.owner, 20);
-        job.name_mods(plan, shipped, records, &owner);
-        let themes = job.add_themes(plan, records, &owner)?;
-        job.add_assets(plan, records)?;
-        let layouts = job.add_layouts(plan, shipped, &themes, &owner)?;
-        job.add_keys(plan, shipped, &layouts)?;
-        Ok(job)
-    }
-
-    fn name_mods(&mut self, plan: &Plan, shipped: &Shipped, records: &Records, owner: &str) {
-        let mut taken: BTreeSet<String> = names(&self.home.0.join("mods")).into_iter().collect();
-        taken.extend(shipped.mods.iter().cloned());
-        let has_same = |to: &str, folder: &ModFolder| {
-            let all = records.values().flat_map(|record| record.mods.values());
-            all.filter(|other| other.to == to && !other.rewritten)
-                .any(|other| other.hash == folder.hash)
-        };
-        for (name, folder) in &plan.mods {
-            let to = slug(name, 40);
-            let shared = has_same(&to, folder);
-            let to = if shared {
-                to
-            } else {
-                free_name(to, owner, &taken)
-            };
-            taken.insert(to.clone());
-            self.mods.insert(name.clone(), to.clone());
-            let info = InstalledMod {
-                to,
-                hash: folder.hash.clone(),
-                shared,
-                rewritten: false,
-            };
-            self.record.mods.insert(name.clone(), info);
-        }
-        // A folder that other names would be written into is this entry's alone.
-        // Its own new name can be one that the next has to have written into it.
-        loop {
-            let named = |name: &&String| {
-                let files = plan.mods.get(*name).map(|folder| &folder.files);
-                files.is_some_and(|files| names_any(files, &self.mods))
-            };
-            let mods = self.record.mods.iter();
-            let changed: Vec<String> = mods
-                .filter(|(_, info)| !info.rewritten)
-                .map(|(name, _)| name)
-                .filter(named)
-                .cloned()
-                .collect();
-            if changed.is_empty() {
-                return;
-            }
-            for name in changed {
-                let Some(info) = self.record.mods.get_mut(&name) else {
-                    continue;
-                };
-                info.rewritten = true;
-                if std::mem::take(&mut info.shared) {
-                    info.to = free_name(info.to.clone(), owner, &taken);
-                    taken.insert(info.to.clone());
-                    self.mods.insert(name, info.to.clone());
-                }
-            }
-        }
-    }
-
-    fn new_name(&self, name: &str) -> String {
-        self.mods.get(name).map_or(name, String::as_str).to_owned()
-    }
-
-    fn renamed(&self, value: &Value) -> Value {
-        rename::rename_mods(value, &|name| self.new_name(name))
-    }
-
-    fn renamed_dict(&self, dict: &Dict) -> Dict {
-        match self.renamed(&dict.clone().into()) {
-            Value::Object(dict) => dict,
-            _ => Dict::new(),
-        }
-    }
-
-    /// Returns the themes that got another name.
-    fn add_themes(
-        &mut self,
-        plan: &Plan,
-        records: &Records,
-        owner: &str,
-    ) -> Result<IndexMap<String, String>> {
-        let mut renamed = IndexMap::new();
-        for (name, file) in &plan.themes {
-            let body = text::read(file).unwrap_or_default();
-            let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
-            let own = json::load(file);
-            let is_other = |name: &String| {
-                let there = self.home.theme_file(name);
-                there.exists() && json::load(&there) != own
-            };
-            let all = (1..).map(|count| format!("{name}-{owner}-{count}"));
-            let mut all = [name.clone(), format!("{name}-{owner}")]
-                .into_iter()
-                .chain(all);
-            let to = all.find(|name| !is_other(name)).unwrap_or_default();
-            if to != *name {
-                renamed.insert(name.clone(), to.clone());
-            }
-            let path = self.home.theme_file(&to);
-            let is_there = path.exists();
-            if !is_there {
-                self.texts.push((path, body.as_bytes().to_vec()));
-            }
-            // One that no entry brought is the person's.
-            let mut others = records.values();
-            if !is_there || others.any(|other| other.themes.contains_key(&to)) {
-                self.record.themes.insert(to, true);
-            }
-        }
-        Ok(renamed)
-    }
-
-    /// Their places are fixed, because scripts name them. Where something else
-    /// is already, a picture stays as it is; anything that may be code or tell
-    /// code what to do would be used here although nobody approved it for this
-    /// entry.
-    fn add_assets(&mut self, plan: &Plan, records: &Records) -> Result<()> {
-        for (folder, files) in &plan.assets {
-            for file in files.files() {
-                let path = Path::new(folder).join(&file.below);
-                let (Some(name), to) = (path.to_str(), self.home.0.join(&path)) else {
-                    continue;
-                };
-                let of_entry = records
-                    .values()
-                    .any(|record| record.assets.iter().any(|other| other == name));
-                if !to.exists() {
-                    self.record.assets.push(name.to_owned());
-                    self.copies.push((file.path.clone(), to));
-                } else if is_same_file(&file.path, &to)? {
-                    if of_entry {
-                        self.record.assets.push(name.to_owned());
-                    }
-                } else if is_medium(&path) {
-                    let note = format!("{name} already there, kept");
-                    self.record.notes.push(note);
-                } else {
-                    return Err(Error::Taken(name.to_owned()));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Writes the entry's layouts and a window for its mods. Returns the names
-    /// of the entry's own layouts.
-    fn add_layouts(
-        &mut self,
-        plan: &Plan,
-        shipped: &Shipped,
-        themes: &IndexMap<String, String>,
-        owner: &str,
-    ) -> Result<IndexMap<String, String>> {
-        let mut taken: BTreeSet<String> = names(&self.home.0.join("layouts"))
-            .into_iter()
-            .filter_map(|file| Some(file.strip_suffix(".json")?.to_owned()))
-            .chain(SHIPPED_LAYOUTS.map(str::to_owned))
-            .collect();
-        let mut name_for = |name: &str| {
-            let free = free_name(slug(name, 40), owner, &taken);
-            taken.insert(free.clone());
-            free
-        };
-        let mut own = IndexMap::new();
-        for (name, layout) in &plan.layouts {
-            let to = name_for(name);
-            let mut layout = self.renamed(layout);
-            rename_theme(&mut layout, themes);
-            self.add_layout(&to, &layout)?;
-            self.record.layouts.insert(name.clone(), to.clone());
-            own.insert(name.clone(), to);
-        }
-        for way in &plan.ways {
-            let opener = match &way.window {
-                Some(parts) => {
-                    let of = self.new_name(&way.of);
-                    let parts: Vec<Part> =
-                        parts.iter().map(|part| self.renamed_part(part)).collect();
-                    let to = name_for(&format!("try-{of}"));
-                    let title = format!("Try {of}");
-                    self.add_layout(&to, &build(&shipped.main, &parts, &title))?;
-                    let key = format!("+{} {of}", way.rule);
-                    self.record.layouts.insert(key, to.clone());
-                    switch_to(&to)
-                }
-                None => match self.opener(way, &own) {
-                    Some(opener) => opener,
-                    None => continue,
-                },
-            };
-            let is_new = !self
-                .record
-                .entries
-                .iter()
-                .any(|other| other.open == opener.open && other.args == opener.args);
-            if is_new {
-                self.record.entries.push(Opener {
-                    rule: way.rule.to_owned(),
-                    of: way.of.clone(),
-                    title: way.title.clone(),
-                    ..opener
-                });
-            }
-        }
-        Ok(own)
-    }
-
-    fn renamed_part(&self, part: &Part) -> Part {
-        Part {
-            of: self.new_name(&part.of),
-            props: part.props.as_ref().map(|props| self.renamed_dict(props)),
-            ..part.clone()
-        }
-    }
-
-    fn add_layout(&mut self, name: &str, layout: &Value) -> Result<()> {
-        let mut text = serde_json::to_string_pretty(layout)?;
-        text.push('\n');
-        let path = self.home.layout_file(name);
-        self.texts.push((path, text.into_bytes()));
-        Ok(())
-    }
-
-    /// A way that is a command, with the names things have here.
-    fn opener(&self, way: &Way, layouts: &IndexMap<String, String>) -> Option<Opener> {
-        let open = way.open.as_deref()?;
-        let mut args = self.renamed_dict(&way.args);
-        let name = args.get("name").and_then(Value::as_str);
-        let name = match open {
-            "mod.open" => name.map(|name| self.new_name(name)),
-            "layout.switch" => {
-                name.map(|name| layouts.get(name).map_or(name, String::as_str).to_owned())
-            }
-            _ => None,
-        };
-        if ["mod.open", "layout.switch"].contains(&open) {
-            args = Dict::new();
-            args.insert("name".to_owned(), name.into());
-        }
-        let open = match open.split_once('.') {
-            Some((head, command)) if !command.is_empty() && self.mods.contains_key(head) => {
-                format!("{}.{command}", self.new_name(head))
-            }
-            _ => open.to_owned(),
-        };
-        Some(Opener {
-            open,
-            args,
-            ..Opener::default()
-        })
-    }
-
-    fn add_keys(
-        &mut self,
-        plan: &Plan,
-        shipped: &Shipped,
-        layouts: &IndexMap<String, String>,
-    ) -> Result<()> {
-        let window = self
-            .record
-            .layouts
-            .iter()
-            .find(|(name, _)| name.starts_with('+'));
-        let only = layouts.values().next();
-        let names = keys::Names {
-            mods: &self.mods,
-            layouts,
-            window: window.map(|(_, to)| to.as_str()),
-            only_layout: only
-                .filter(|_| layouts.len() == 1 && self.record.entries.len() <= 1)
-                .map(String::as_str),
-        };
-        let path = self.home.0.join("keys.json");
-        let notes = &mut self.record.notes;
-        let (added, keys) = keys::add(&path, &plan.keys, &names, &shipped.keys, notes)?;
-        self.record.keys = added;
-        self.keys = keys;
-        Ok(())
-    }
-}
-
-fn switch_to(layout: &str) -> Opener {
-    let mut args = Dict::new();
-    args.insert("name".to_owned(), layout.into());
-    Opener {
-        open: "layout.switch".to_owned(),
-        args,
-        ..Opener::default()
-    }
-}
-
-fn rename_theme(layout: &mut Value, themes: &IndexMap<String, String>) {
-    let rename = |theme: &mut Value| {
-        if let Some(to) = theme.as_str().and_then(|name| themes.get(name)) {
-            *theme = to.as_str().into();
-        }
-    };
-    match layout.get_mut("theme") {
-        Some(Value::Object(pair)) => pair.values_mut().for_each(rename),
-        Some(theme) => rename(theme),
-        None => {}
-    }
-}
-
-/// Pictures, sounds and fonts.
-fn is_medium(path: &Path) -> bool {
-    let media = [
-        "avif", "gif", "jpeg", "jpg", "mp3", "ogg", "otf", "png", "ttf", "wav", "webp", "woff",
-        "woff2",
-    ];
-    let end = path.extension().and_then(|end| end.to_str());
-    end.is_some_and(|end| media.contains(&end.to_lowercase().as_str()))
-}
-
-fn is_same_file(one: &Path, other: &Path) -> Result<bool> {
-    let length = |path: &Path| fs::metadata(path).map(|about| (about.is_file(), about.len()));
-    if length(one)? != length(other)? {
-        return Ok(false);
-    }
-    let hash = |path: &Path| -> Result<_> {
-        let mut hash = Sha256::new();
-        hash_file(path, &mut hash)?;
-        Ok(hash.finalize())
-    };
-    Ok(hash(one)? == hash(other)?)
-}
-
-/// The text of a file that can name a mod. Text that is not UTF-8 stays as it is.
-fn naming_text(path: &Path) -> Option<String> {
-    let name = path.to_string_lossy();
-    let mut ends = [".js", ".mjs", ".json", ".md"].iter();
-    ends.any(|end| name.ends_with(end))
-        .then(|| fs::read_to_string(path).ok())?
-}
-
-/// Whether one of the files names a mod that has another name here.
-fn names_any(files: &Tree, mods: &IndexMap<String, String>) -> bool {
-    let renamed: Vec<_> = mods.iter().filter(|(from, to)| from != to).collect();
-    if renamed.is_empty() {
-        return false;
-    }
-    let mut texts = files
-        .files()
-        .iter()
-        .filter_map(|file| naming_text(&file.path));
-    texts.any(|text| {
-        let mut renamed = renamed.iter();
-        renamed.any(|(from, to)| rename_text(&text, from, to) != text)
-    })
-}
-
-/// Gives a mod its new name in all files that can name it.
-fn rename_in(folder: &Path, from: &str, to: &str) -> Result<()> {
-    for path in files_in(folder) {
-        let Some(text) = naming_text(&path) else {
-            continue;
-        };
-        let renamed = rename_text(&text, from, to);
-        if renamed != text {
-            fs::write(&path, renamed)?;
-        }
-    }
-    Ok(())
-}
-
-/// Keeps a mod from docking itself into the person's own layout. Helpers never
-/// may.
-fn undock(folder: &ModFolder, copied: &Path, docking: Docking) -> Result<()> {
-    let place = folder.about.get("place").and_then(Value::as_str);
-    let has_side = place.is_some_and(|place| SIDES.contains(&place));
-    // The app docks a view without a word on its place on the right.
-    let has_none = folder.has_view && !folder.about.contains_key("place");
-    let is_docked = match docking {
-        Docking::Own => folder.needed.is_some() && has_side,
-        Docking::Never => has_side || has_none,
-    };
-    if !is_docked {
-        return Ok(());
-    }
-    let path = copied.join("mod.json");
-    let mut about = json::load_dict(&path).unwrap_or_else(|| folder.about.clone());
-    about.insert("place".to_owned(), "none".into());
-    disk::write_json(&path, &about)
 }
 
 #[cfg(test)]

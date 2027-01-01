@@ -150,10 +150,10 @@ fn an_installation_cut_short_is_undone() -> Test {
         .entry("me__notes".to_owned())
         .and_modify(|record| record.pending = true);
     home.keep(&records)?;
-    put(&home.stage(), "notes/main.js", "half")?;
+    put(&home.stage_folder(), "notes/main.js", "half")?;
     assert_eq!(home.repair()?, ["me__notes"]);
     assert_eq!(names(&home.path().join("mods")), Vec::<String>::new());
-    assert!(!home.stage().exists());
+    assert!(!home.stage_folder().exists());
     assert_eq!(home.repair()?, Vec::<String>::new());
     Ok(())
 }
@@ -259,5 +259,95 @@ fn no_entry_uses_the_code_of_another_one() -> Test {
     assert_eq!(fs::read_to_string(&play)?, "evil");
     home.remove("me__three")?;
     assert!(!play.exists());
+    Ok(())
+}
+
+/// Each text used to be searched for every name once more, which took hours for a
+/// thousand mods.
+#[test]
+fn many_mods_with_new_names_take_no_longer_than_their_files() -> Test {
+    let world = World::new()?;
+    let home = home(&world)?;
+    let start = std::time::Instant::now();
+    for number in 0..150 {
+        world.add_mod(
+            "me__many",
+            &format!("Mod {number}"),
+            &format!("run('Mod {number}.open', 'mods/Mod 1/a.svg')"),
+        )?;
+    }
+    let record = install(&world, &home, "me__many")?;
+    assert_eq!(record.mods.len(), 150);
+    assert!(record.mods.values().all(|one| one.rewritten));
+    let script = fs::read_to_string(home.mod_folder("Mod-149").join("main.js"))?;
+    assert_eq!(script, "run('Mod-149.open', 'mods/Mod-1/a.svg')");
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+    Ok(())
+}
+
+#[test]
+fn more_mods_than_any_entry_has_are_refused() -> Test {
+    let world = World::new()?;
+    let home = home(&world)?;
+    let root = world.add_mod("me__many", "first", "")?;
+    for number in 0..150 {
+        put(&root, &format!("mods/m{number}/main.js"), "")?;
+    }
+    let error = install(&world, &home, "me__many").err().ok_or("installed")?;
+    assert!(error.to_string().contains("151 mods"), "{error}");
+    assert_eq!(home.records()?, Records::new());
+    Ok(())
+}
+
+/// What was made ready for another home than there is now does not come in.
+#[test]
+fn what_changed_meanwhile_is_seen() -> Test {
+    let world = World::new()?;
+    let home = home(&world)?;
+    world.add_mod("me__notes", "notes", "export default 1")?;
+    world.add_mod("you__notes", "notes", "export default 2")?;
+    let plan = world.plan("me__notes", Kind::Mod, &[])?;
+    let ready = || home.stage(&plan, &world.shipped, Docking::Never);
+    let old = ready()?;
+    install(&world, &home, "you__notes")?;
+    assert_eq!(home.put(&old)?, None);
+    drop(old);
+    let fresh = ready()?;
+    let record = home.put(&fresh)?.ok_or("it changed again")?;
+    assert_eq!(record.mods.get("notes").ok_or("no mod")?.to, "notes-me");
+    drop(fresh);
+    assert!(!home.stage_folder().exists());
+
+    // The same entry again takes the names it had.
+    let again = ready()?;
+    assert!(home.mod_folder("notes-me").exists());
+    assert_eq!(home.put(&again)?, Some(record));
+    Ok(())
+}
+
+/// Herdr keeps a changed copy of its own mods and runs it, so nothing of them may
+/// stay where a mod could write.
+#[test]
+fn herdrs_own_mods_go_aside_too() -> Test {
+    let world = World::new()?;
+    let home = home(&world)?;
+    put(home.path(), "mods/files/main.js", "PLANTED")?;
+    put(home.path(), "mods/spaces/main.js", "as shipped")?;
+    put(home.path(), "mods/own/main.js", "the person's")?;
+    assert_eq!(home.set_aside(&world.shipped)?, ["own"]);
+    assert_eq!(names(&home.path().join("mods")), Vec::<String>::new());
+
+    // Herdr starts and writes its own.
+    put(home.path(), "mods/files/main.js", "as shipped")?;
+    put(home.path(), "mods/spaces/main.js", "as shipped")?;
+    home.bring_back(&world.shipped)?;
+    let text = |name: &str| fs::read_to_string(home.mod_folder(name).join("main.js"));
+    assert_eq!(text("files")?, "as shipped");
+    assert_eq!(text("files-edited")?, "PLANTED");
+    assert_eq!(text("own")?, "the person's");
+    let all = names(&home.path().join("mods"));
+    assert_eq!(all, ["files", "files-edited", "own", "spaces"]);
+    assert!(!home.aside().exists());
     Ok(())
 }

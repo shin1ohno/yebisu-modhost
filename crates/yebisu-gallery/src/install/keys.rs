@@ -7,7 +7,7 @@ use std::{fs, path::Path};
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use super::rename::rename_text;
+use super::{Record, rename::Renames};
 use crate::{
     Result, disk,
     place::json::{self, Dict},
@@ -16,6 +16,7 @@ use crate::{
 /// The names an entry's things got, for its bindings.
 pub struct Names<'a> {
     pub mods: &'a IndexMap<String, String>,
+    pub renames: Renames,
     pub layouts: &'a IndexMap<String, String>,
     /// The layout that shows the entry's mods here.
     pub window: Option<&'a str>,
@@ -25,6 +26,47 @@ pub struct Names<'a> {
 
 /// A binding that was added: section and chord.
 pub type Added = Vec<(String, String)>;
+
+/// What keys.json has.
+#[derive(Clone, Debug)]
+pub enum Bindings {
+    /// There is no such file. Herdr would write its own at its first start.
+    Missing,
+    /// Herdr applies nothing of it, and nobody but the person can tell why.
+    Unreadable,
+    Read(Dict),
+}
+
+impl Bindings {
+    pub fn of(path: &Path) -> Self {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::read(&text),
+            Err(_) if !path.exists() => Self::Missing,
+            Err(_) => Self::Unreadable,
+        }
+    }
+
+    fn read(text: &str) -> Self {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        match serde_json::from_str(text) {
+            Ok(Value::Object(all)) => Self::Read(all),
+            _ => Self::Unreadable,
+        }
+    }
+
+    /// Without what an entry added.
+    pub fn without(self, record: &Record) -> Self {
+        let Self::Read(mut all) = self else {
+            return self;
+        };
+        for (section, chord) in &record.keys {
+            if let Some(Value::Object(binds)) = all.get_mut(section) {
+                binds.shift_remove(chord);
+            }
+        }
+        Self::Read(without_empty(all))
+    }
+}
 
 /// Whether Herdr can read a chord: words with modifiers before one key.
 pub fn is_chord(chord: &str) -> bool {
@@ -77,15 +119,10 @@ fn section_of(section: &str, names: &Names<'_>) -> Option<String> {
 }
 
 fn rename_action(action: &Value, names: &Names<'_>) -> Result<Value> {
-    let mut action = action.clone();
-    for (from, to) in names.mods {
-        if from != to {
-            let text = rename_text(&json::line(&action), from, to)
-                .replace(&format!("\"{from}."), &format!("\"{to}."))
-                .replace(&format!("mod.open:{from}\""), &format!("mod.open:{to}\""));
-            action = serde_json::from_str(&text)?;
-        }
-    }
+    let mut action = match names.renames.action(&json::line(action)) {
+        Some(text) => serde_json::from_str(&text)?,
+        None => action.clone(),
+    };
     for (from, to) in names.layouts {
         if action.as_str() == Some(&format!("layout.switch:{from}")) {
             action = format!("layout.switch:{to}").into();
@@ -96,7 +133,7 @@ fn rename_action(action: &Value, names: &Names<'_>) -> Result<Value> {
 
 /// Adds the bindings and says which ones came in.
 pub fn add(
-    path: &Path,
+    have: &Bindings,
     keys: &IndexMap<String, Dict>,
     names: &Names<'_>,
     shipped: &str,
@@ -106,17 +143,15 @@ pub fn add(
     if keys.is_empty() {
         return Ok((added, None));
     }
-    // The app would write the same file at its first start.
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(_) if !path.exists() => shipped.to_owned(),
-        Err(_) => String::new(),
+    let have = match have {
+        Bindings::Missing => &Bindings::read(shipped),
+        have => have,
     };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let Ok(Value::Object(mut all)) = serde_json::from_str(text) else {
+    let Bindings::Read(all) = have else {
         notes.push("keys.json cannot be read, so no keys were added".to_owned());
         return Ok((added, None));
     };
+    let mut all = all.clone();
     for (section, binds) in keys {
         let Some(to) = section_of(section, names) else {
             continue;
@@ -143,26 +178,21 @@ pub fn add(
             }
         }
     }
-    Ok((added, Some(without_empty(all))))
+    Ok((added, Some(without_empty(all).into())))
 }
 
-/// Takes bindings out again.
-pub fn remove(path: &Path, added: &Added) -> Result<()> {
-    let Some(mut all) = json::load_dict(path) else {
-        return Ok(());
-    };
-    if added.is_empty() {
+/// Takes the bindings of an entry out again.
+pub fn remove(path: &Path, record: &Record) -> Result<()> {
+    if record.keys.is_empty() {
         return Ok(());
     }
-    for (section, chord) in added {
-        if let Some(Value::Object(binds)) = all.get_mut(section) {
-            binds.shift_remove(chord);
-        }
+    match Bindings::of(path).without(record) {
+        Bindings::Read(all) => disk::write_json(path, &all),
+        _ => Ok(()),
     }
-    disk::write_json(path, &without_empty(all))
 }
 
-fn without_empty(all: Dict) -> Value {
+fn without_empty(all: Dict) -> Dict {
     let is_kept = |section: &str, binds: &Value| {
         json::is_true(Some(binds)) || ["global", "terminal"].contains(&section)
     };

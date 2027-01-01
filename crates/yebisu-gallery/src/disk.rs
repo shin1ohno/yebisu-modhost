@@ -8,8 +8,9 @@ use std::{
 };
 
 use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 
-use crate::Result;
+use crate::{Result, place::files::hash_file};
 
 static COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -81,6 +82,53 @@ pub fn remove(path: &Path) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         other => Ok(other?),
     }
+}
+
+/// Whether two files, or two folders with everything in them, are the same. A link
+/// in a folder is never the same as anything.
+pub fn is_same(one: &Path, other: &Path) -> Result<bool> {
+    let (one, other) = (&fs::canonicalize(one)?, &fs::canonicalize(other)?);
+    let all = |top: &Path| -> Result<Vec<(PathBuf, u64)>> {
+        let mut all = Vec::new();
+        let mut open = vec![top.to_owned()];
+        while let Some(path) = open.pop() {
+            let about = fs::symlink_metadata(&path)?;
+            if about.is_dir() {
+                for entry in fs::read_dir(&path)? {
+                    open.push(entry?.path());
+                }
+            }
+            // No file has this length.
+            let length = if about.is_file() { about.len() } else { u64::MAX };
+            let below = path.strip_prefix(top).unwrap_or(&path).to_owned();
+            if about.is_symlink() {
+                all.push((path, length));
+            } else {
+                all.push((below, length));
+            }
+        }
+        all.sort();
+        Ok(all)
+    };
+    let (files, others) = (all(one)?, all(other)?);
+    if files != others {
+        return Ok(false);
+    }
+    let hash = |path: &Path| -> Result<_> {
+        let mut hash = Sha256::new();
+        hash_file(path, &mut hash)?;
+        Ok(hash.finalize())
+    };
+    for (below, length) in files {
+        let at = |top: &Path| match below.as_os_str().is_empty() {
+            true => top.to_owned(),
+            false => top.join(&below),
+        };
+        if length != u64::MAX && hash(&at(one))? != hash(&at(other))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The files of a folder of our own with their paths. Links are left out.

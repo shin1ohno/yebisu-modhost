@@ -11,7 +11,7 @@ use std::{
 use serde_json::Map;
 use yebisu_gallery::{
     index::{Listed, Listing, Query},
-    install::{Docking, Home, Opener, Record, Records},
+    install::{Docking, Home, MOST_TRIES, Opener, Record, Records, SHIPPED_LAYOUTS, Staged},
     place::Kind,
     state::{Installed, State as Decided, StateFile},
 };
@@ -101,7 +101,7 @@ impl Gallery {
     /// there before too.
     fn sort_others(&self, is_stopped: bool) -> Result<()> {
         if !is_stopped {
-            return Ok(self.home.bring_back()?);
+            return Ok(self.home.bring_back(&self.reader.shipped)?);
         }
         let others = self.home.set_aside(&self.reader.shipped)?;
         if !others.is_empty() {
@@ -288,25 +288,33 @@ impl Gallery {
     fn put(&self, look: &Look, say: Say<'_>) -> Result<GalleryAnswer> {
         let key = &look.entry.key;
         say("Installing");
-        let hands = self.hands();
-        let decided = self.state.read()?;
-        if decided.approved.get(key) != Some(&look.hash) {
-            return Err(refused("It was removed meanwhile."));
-        }
-        let before = decided.installed.get(key);
-        let is_stopped = before.is_some_and(|before| before.stopped);
-        let is_loaded = !decided.stopped && !is_stopped;
-        if is_loaded && let Err(error) = self.write(look) {
-            drop(hands);
-            self.restore(key, before);
-            return Err(error);
-        }
-        let mut installed = Installed::new(&look.entry, look.hash.clone(), look.others.clone());
-        installed.stopped = is_stopped;
-        let decided = self.state.change(|decided| {
-            decided.installed.insert(key.clone(), installed);
-        })?;
-        drop(hands);
+        let before = self.state.read()?.installed.get(key).cloned();
+        let may_run = |decided: &Decided| {
+            if decided.approved.get(key) != Some(&look.hash) {
+                return Err(refused("It was removed meanwhile."));
+            }
+            let before = decided.installed.get(key);
+            Ok(!decided.stopped && !before.is_some_and(|before| before.stopped))
+        };
+        let put = self.bring_in(look, &may_run, |is_loaded| {
+            let mut installed =
+                Installed::new(&look.entry, look.hash.clone(), look.others.clone());
+            let decided = self.state.change(|decided| {
+                let before = decided.installed.get(key);
+                installed.stopped = before.is_some_and(|before| before.stopped);
+                decided.installed.insert(key.clone(), installed);
+            })?;
+            Ok((is_loaded, decided))
+        });
+        let (is_loaded, decided) = match put {
+            Ok(put) => put,
+            Err(error) => {
+                if self.record(key)?.is_none() {
+                    self.restore(key, before.as_ref());
+                }
+                return Err(error);
+            }
+        };
         self.make_room(&decided, look);
         let notes = if is_loaded {
             self.settle(key)
@@ -316,20 +324,49 @@ impl Gallery {
         self.done(key, notes)
     }
 
-    /// Writes the entry into the app home. Code that runs already is ended first,
-    /// so that old and new never run side by side.
-    fn write(&self, look: &Look) -> Result<()> {
-        let write = || {
-            self.home
-                .install(&look.plan, &self.reader.shipped, Docking::Never)
-        };
-        let has_old = self.home.records()?.contains_key(&look.entry.key);
-        if has_old {
-            self.window.hold(write)?;
-        } else {
-            write()?;
+    /// Writes the entry into the app home if it may run, and then does the rest of
+    /// what changes, all while the hands are held. What takes long comes before:
+    /// whoever stops code waits for a few names to change and for nothing else.
+    fn bring_in<T>(
+        &self,
+        look: &Look,
+        may_run: &dyn Fn(&Decided) -> Result<bool>,
+        rest: impl FnOnce(bool) -> Result<T>,
+    ) -> Result<T> {
+        for _ in 0..MOST_TRIES {
+            let ready = if may_run(&self.state.read()?)? {
+                let home = &self.home;
+                Some(home.stage(&look.plan, &self.reader.shipped, Docking::Never)?)
+            } else {
+                None
+            };
+            let _hands = self.hands();
+            let is_wanted = may_run(&self.state.read()?)?;
+            let is_done = match &ready {
+                Some(ready) if is_wanted => self.write(look, ready)?,
+                // It was started meanwhile.
+                None if is_wanted => false,
+                _ => true,
+            };
+            if is_done {
+                return rest(is_wanted);
+            }
         }
-        Ok(())
+        Err(yebisu_gallery::Error::Restless.into())
+    }
+
+    /// Puts what was made ready into the app home; not if that changed meanwhile.
+    /// Code that runs already is ended first, so that old and new never run side by
+    /// side.
+    fn write(&self, look: &Look, ready: &Staged) -> Result<bool> {
+        let write = || self.home.put(ready);
+        let has_old = self.home.records()?.contains_key(&look.entry.key);
+        let written = if has_old {
+            self.window.hold(write)?
+        } else {
+            write()?
+        };
+        Ok(written.is_some())
     }
 
     /// After an update that failed: what was there before, or nothing.
@@ -354,14 +391,15 @@ impl Gallery {
                 "Its files would be installed in another way than you approved.",
             ));
         }
-        let _hands = self.hands();
-        let decided = self.state.read()?;
-        let now = decided.installed.get(key);
-        let may_run = !decided.stopped && decided.approved.get(key) == Some(&look.hash);
-        if !may_run || now.is_none_or(|now| now.stopped) {
-            return Err(refused("It was stopped or removed meanwhile."));
-        }
-        self.write(&look)
+        let may_run = |decided: &Decided| {
+            let now = decided.installed.get(key);
+            let may_run = !decided.stopped && decided.approved.get(key) == Some(&look.hash);
+            if !may_run || now.is_none_or(|now| now.stopped) {
+                return Err(refused("It was stopped or removed meanwhile."));
+            }
+            Ok(true)
+        };
+        self.bring_in(&look, &may_run, |_| Ok(()))
     }
 
     fn look_again(&self, key: &str, installed: &Installed, say: Say<'_>) -> Result<Look> {
@@ -500,9 +538,7 @@ impl Gallery {
             }
             let shown = self.window.herdr.shown()?;
             if record.layouts.values().any(|name| *name == shown.layout) {
-                let mut args = Map::new();
-                args.insert("name".to_owned(), "main".into());
-                self.window.herdr.run("layout.switch", &args)?;
+                self.show_main()?;
             } else if is_shown(record, &shown) {
                 // Closes the top one, which may belong to someone else above it.
                 self.window.herdr.run("overlay.close", &Map::new())?;
@@ -512,6 +548,21 @@ impl Gallery {
             thread::sleep(Duration::from_millis(100));
         }
         Ok(())
+    }
+
+    fn show_main(&self) -> Result<()> {
+        let mut args = Map::new();
+        args.insert("name".to_owned(), "main".into());
+        self.window.herdr.run("layout.switch", &args).map(drop)
+    }
+
+    /// Leads the window to a layout of Herdr's own, unless it shows one.
+    fn show_shipped(&self) -> Result<()> {
+        let layout = self.window.herdr.shown()?.layout;
+        if SHIPPED_LAYOUTS.contains(&layout.as_str()) {
+            return Ok(());
+        }
+        self.show_main()
     }
 
     fn close(&self, key: &str) -> Result<GalleryAnswer> {
@@ -531,6 +582,10 @@ impl Gallery {
                 has_code |= !record.mods.is_empty();
                 answers = answers && self.leave(&record, end).is_ok();
             }
+        }
+        if is_all && answers {
+            // One that a mod wrote can show what it wrote too.
+            let _ = self.show_shipped();
         }
         let take = || -> Result<()> {
             for key in keys {
@@ -608,26 +663,26 @@ impl Gallery {
             return self.approval(&look);
         }
         say("Starting");
-        let hands = self.hands();
-        let decided = self.state.read()?;
-        let is_installed = decided.installed.contains_key(key);
-        if !is_installed || decided.approved.get(key) != Some(&look.hash) {
-            return Err(refused("It was removed meanwhile."));
-        }
-        if !decided.stopped {
-            self.write(&look)?;
-        }
-        // Last, so that it stays stopped if its files cannot be written.
-        self.state.change(|decided| {
-            if let Some(one) = decided.installed.get_mut(key) {
-                one.stopped = false;
+        let may_run = |decided: &Decided| {
+            let is_installed = decided.installed.contains_key(key);
+            if !is_installed || decided.approved.get(key) != Some(&look.hash) {
+                return Err(refused("It was removed meanwhile."));
             }
+            Ok(!decided.stopped)
+        };
+        let is_loaded = self.bring_in(&look, &may_run, |is_loaded| {
+            // Last, so that it stays stopped if its files cannot be written.
+            self.state.change(|decided| {
+                if let Some(one) = decided.installed.get_mut(key) {
+                    one.stopped = false;
+                }
+            })?;
+            Ok(is_loaded)
         })?;
-        drop(hands);
-        let notes = if decided.stopped {
-            vec!["The whole gallery is stopped, so nothing of it runs yet.".to_owned()]
-        } else {
+        let notes = if is_loaded {
             self.settle(key)
+        } else {
+            vec!["The whole gallery is stopped, so nothing of it runs yet.".to_owned()]
         };
         self.done(key, notes)
     }

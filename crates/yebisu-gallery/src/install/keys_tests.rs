@@ -42,12 +42,13 @@ fn keys_come_in_beside_the_persons_and_go_out_again() -> Test {
     let mods = IndexMap::from([("notes".to_owned(), "notes-me".to_owned())]);
     let names = Names {
         mods: &mods,
+        renames: Renames::new(&mods),
         layouts: &IndexMap::new(),
         window: Some("try-notes-me"),
         only_layout: None,
     };
     let mut notes = Vec::new();
-    let (added, keys) = add(&path, &wanted, &names, "{}", &mut notes)?;
+    let (added, keys) = add(&Bindings::of(&path), &wanted, &names, "{}", &mut notes)?;
     let keys = keys.ok_or("no keys")?;
     let expected = json!({"global": {"cmd-1": "tab.select:1", "cmd-9": "mod.open:notes-me"}, "terminal": {},
         "mod:notes-me": {"enter": "notes-me.save"}, "layout:try-notes-me": {"cmd-2": "notes-me.next"}});
@@ -56,7 +57,11 @@ fn keys_come_in_beside_the_persons_and_go_out_again() -> Test {
     assert_eq!(added.len(), 3);
 
     disk::write_json(&path, &keys)?;
-    remove(&path, &added)?;
+    let record = Record {
+        keys: added,
+        ..Record::default()
+    };
+    remove(&path, &record)?;
     assert_eq!(
         serde_json::from_str::<Value>(&fs::read_to_string(&path)?)?,
         own
@@ -74,12 +79,13 @@ fn a_file_that_cannot_be_read_is_left_alone() -> Test {
     let none = IndexMap::new();
     let names = Names {
         mods: &none,
+        renames: Renames::default(),
         layouts: &none,
         window: None,
         only_layout: None,
     };
     let mut notes = Vec::new();
-    let (added, keys) = add(&path, &wanted, &names, "{}", &mut notes)?;
+    let (added, keys) = add(&Bindings::of(&path), &wanted, &names, "{}", &mut notes)?;
     assert!(added.is_empty() && keys.is_none());
     assert_eq!(notes.len(), 1);
     Ok(())

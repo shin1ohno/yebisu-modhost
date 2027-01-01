@@ -193,27 +193,29 @@ fn a_stopped_gallery_runs_nothing_but_herdrs_own() -> Test {
     let mut client = host.attach()?;
     client.until_text("layout main")?;
     install(&mut client, &key)?;
-    // Herdr writes its own there as well.
+    // Herdr writes its own there as well, and a mod can change them.
     for name in ["helper", "files"] {
-        put(&host.app(&format!("mods/{name}/main.js")), name)?;
+        put(&host.app(&format!("mods/{name}/main.js")), "changed")?;
     }
     client.gallery(GalleryAsk::Stop { key: None })?;
-    assert_eq!(
-        host.app_files()?
-            .iter()
-            .filter(|name| name.starts_with("mods/"))
-            .collect::<Vec<_>>(),
-        ["mods/files/main.js"]
-    );
-    // One that came while it was stopped.
+    let mods = |host: &Host| -> Test<Vec<String>> {
+        let files = host.app_files()?.into_iter();
+        Ok(files.filter(|name| name.starts_with("mods/")).collect())
+    };
+    assert_eq!(mods(&host)?, Vec::<String>::new());
+    // Herdr has written its own anew, and one more came while it was stopped.
+    put(&host.app("mods/files/main.js"), "shipped")?;
     put(&host.app("mods/late/main.js"), "late")?;
     let mut client = restart(&mut host)?;
-    let helpers = ["mods/helper/main.js", "mods/late/main.js"];
-    assert!(helpers.iter().all(|name| !host.app(name).exists()));
+    assert_eq!(mods(&host)?, Vec::<String>::new());
+    put(&host.app("mods/files/main.js"), "shipped")?;
     // They may be the person's, so they are kept and come back.
     client.gallery(GalleryAsk::Start { key: None })?;
-    assert!(helpers.iter().all(|name| host.app(name).exists()));
-    assert!(host.app("mods/notes/main.js").exists());
+    let expected = ["files-edited", "files", "helper", "late", "notes"];
+    for name in expected {
+        let text = fs::read_to_string(host.app(&format!("mods/{name}/main.js")))?;
+        assert_eq!(text == "shipped", name == "files", "{name}");
+    }
     assert!(!host.app("mods-stopped").exists());
     Ok(())
 }
