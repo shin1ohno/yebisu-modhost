@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Builds yebisu-window: the unmodified herdr-app with two dependencies replaced.
 
-  build.py [build]      target/yebisu-window, target/shims and target/defaults
+  build.py [build]      target/window/herdr-app, which is also target/yebisu-window,
+                        target/shims and target/defaults
   build.py shims        only target/shims
   build.py defaults     only target/defaults, Herdr's own layouts, mods and keys
   build.py test         the tests of remote-window
@@ -182,7 +183,14 @@ def build():
     version = re.search(r'^version = "(.*)"$', manifest, re.MULTILINE).group(1)
     cargo("build", "--locked", "--release", "--bin", "herdr-app",
           env={"YEBISU_HERDR_VERSION": f"{version} ({commit})"})
-    install("herdr-app", TARGET / "yebisu-window")
+    # Under Herdr's name for `serve`, see README.md, and under its own.
+    named = TARGET / "window" / "herdr-app"
+    named.parent.mkdir(exist_ok=True)
+    install("herdr-app", named)
+    fresh = TARGET / "yebisu-window.new"
+    fresh.unlink(missing_ok=True)
+    fresh.hardlink_to(named)
+    fresh.replace(TARGET / "yebisu-window")
     copy_defaults()
     build_shims()
     print(TARGET / "yebisu-window")

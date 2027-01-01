@@ -35,6 +35,59 @@ fn is_ready(state: &State) -> bool {
     matches!(state, State::Ready(_))
 }
 
+/// Tools that look for Herdr find it, and mods can call it.
+#[test]
+fn the_window_has_herdrs_name() -> Test {
+    let root = tempfile::tempdir()?;
+    let said = root.path().join("said");
+    let script = format!(
+        "ps -ww -o comm= -p $$ > {0}.new; echo \"$0\" >> {0}.new
+PATH=${{PATH##*:}}; command -v herdr-app >> {0}.new; /bin/mv {0}.new {0}; {LISTEN}",
+        said.display()
+    );
+    let script = script.replace("exec python3", "PATH=/usr/bin:/usr/local/bin exec python3");
+    let window = window(root.path(), &script)?;
+    let program = root.path().join("state/window/herdr-app");
+    // Of an earlier version.
+    put_old(&program)?;
+    let thread = window.start()?;
+    assert_eq!(window.wait(LONG, is_ready), State::Ready(1));
+    let said = fs::read_to_string(&said)?;
+    let lines: Vec<_> = said.lines().collect();
+    let [name, path, found] = lines.as_slice() else {
+        return Err(said.into());
+    };
+    // macOS names the interpreter of a script.
+    if cfg!(target_os = "linux") {
+        assert_eq!(*name, "herdr-app");
+    }
+    assert_eq!(Path::new(path), program);
+    assert_eq!(Path::new(found), program);
+    window.end();
+    thread.join().map_err(|_| "the thread failed")?;
+    Ok(())
+}
+
+/// One that was installed with the name runs from where it was installed.
+#[test]
+fn an_installed_name_is_used_as_it_is() -> Test {
+    let root = tempfile::tempdir()?;
+    let window = window(root.path(), "exit 1")?;
+    let places = &window.inner.places;
+    assert_eq!(places.window(), root.path().join("parts/yebisu-window"));
+    let program = root.path().join("parts/window/herdr-app");
+    put_old(&program)?;
+    assert_eq!(places.window(), program);
+    assert_eq!(places.name_window()?, program);
+    assert!(!root.path().join("state/window").exists());
+    Ok(())
+}
+
+fn put_old(program: &Path) -> Test {
+    fs::create_dir_all(program.parent().ok_or("no folder")?)?;
+    Ok(fs::write(program, "#!/bin/sh\nexit 1\n")?)
+}
+
 /// Whether this test program started it and it still runs. Of its mark only Linux
 /// tells.
 fn is_ours(id: Pid) -> Test<bool> {

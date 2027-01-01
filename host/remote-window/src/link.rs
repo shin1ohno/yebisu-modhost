@@ -355,16 +355,16 @@ impl Known {
         let is_tool = matches!(self.speech, Speech::Lines);
         self.stream
             .set_read_timeout((!is_tool).then_some(SILENCE))?;
-        door.outbox.open(link);
-        door.requests.forget();
-        door.requests.serve_tool(is_tool);
-        door.outbox.post(HostControl::Hello {
+        let hello = HostControl::Hello {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             herdr: option_env!("YEBISU_HERDR_VERSION")
                 .unwrap_or_default()
                 .to_owned(),
             wire: VERSION,
-        });
+        };
+        door.outbox.open(link, hello);
+        door.requests.forget();
+        door.requests.serve_tool(is_tool);
         let attached = What::Attached(Client {
             link,
             viewport: self.viewport,

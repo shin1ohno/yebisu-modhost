@@ -5,7 +5,8 @@
 use std::{
     env,
     fs::{self, DirBuilder, Permissions},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    io,
+    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 
@@ -13,6 +14,10 @@ use crate::{Error, Result};
 
 /// The program with Herdr's windows.
 pub const WINDOW: &str = "yebisu-window";
+/// The same under Herdr's own name, alone in its folder. Mods and the tools they
+/// start know the app by the name of its process, for example to tell whether the
+/// person or an agent asks.
+const NAMED: &str = "window/herdr-app";
 /// The longest path of a socket: 104 bytes on macOS with the final zero.
 const MOST_SOCKET: usize = 103;
 
@@ -26,8 +31,8 @@ pub struct Places {
     /// desktop app. Mods may only read files below the person's home, so it has
     /// to lie there. `YEBISU_APP_HOME` moves it.
     pub app: PathBuf,
-    /// `yebisu-window`, the folder `shims` and Herdr's folder `defaults`;
-    /// `YEBISU_PARTS` names another one.
+    /// The window as `window/herdr-app` or `yebisu-window`, the folder `shims` and
+    /// Herdr's folder `defaults`; `YEBISU_PARTS` names another one.
     pub parts: PathBuf,
 }
 
@@ -58,7 +63,11 @@ impl Places {
             Some(parts) => vec![parts],
             None => parts_near(&program.canonicalize().unwrap_or(program)),
         };
-        let parts = near.iter().find(|folder| folder.join(WINDOW).is_file());
+        let has_window = |folder: &&PathBuf| {
+            let names = [NAMED, WINDOW];
+            names.iter().any(|name| folder.join(name).is_file())
+        };
+        let parts = near.iter().find(has_window);
         Ok(Self {
             state: state.unwrap_or_else(|| home.join(".local/state/yebisu-modhost")),
             app: app.unwrap_or_else(|| home.join(".config/herdr-app-ipad")),
@@ -112,8 +121,45 @@ impl Places {
         self.state.join("window.log")
     }
 
+    /// The window's program as it was installed.
     pub fn window(&self) -> PathBuf {
+        let named = self.parts.join(NAMED);
+        if named.is_file() {
+            return named;
+        }
         self.parts.join(WINDOW)
+    }
+
+    /// What the process of the window is called. Some tools also look whether the
+    /// program lies where programs are installed, so the parts' own goes first.
+    pub fn herdr_program(&self) -> PathBuf {
+        let window = self.window();
+        if window.ends_with(NAMED) {
+            return window;
+        }
+        self.state.join(NAMED)
+    }
+
+    /// Sees to it that [`herdr_program`](Self::herdr_program) is there. If the parts
+    /// have no such name, the state gets one for the same file, so also what the
+    /// system says about the process has it; where the parts lie on another disk or
+    /// belong to someone else, it is a link.
+    pub fn name_window(&self) -> Result<PathBuf> {
+        let name = self.herdr_program();
+        if name.starts_with(&self.parts) {
+            return Ok(name);
+        }
+        if let Some(folder) = name.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        // The parts may be newer than at the last start.
+        match fs::remove_file(&name) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        let program = self.window().canonicalize()?;
+        fs::hard_link(&program, &name).or_else(|_| symlink(&program, &name))?;
+        Ok(name)
     }
 
     pub fn shims(&self) -> PathBuf {

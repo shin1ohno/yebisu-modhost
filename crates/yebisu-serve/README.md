@@ -26,7 +26,7 @@ iPad -- ssh -- yebisu-modhost attach -- serve.sock -- yebisu-modhost serve -- wi
    ([host/README.md](../../host/README.md)).
 2. Put `yebisu-modhost` into `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` or
    `/usr/local/bin`; yebisu looks there.
-3. Put `yebisu-window`, `yebisu-shim`, `shims` and `defaults` from `host/target` into
+3. Put `window`, `yebisu-shim`, `shims` and `defaults` from `host/target` into
    `lib/yebisu-modhost` beside that folder, `~/.local/lib/yebisu-modhost` for example.
    Run from a checkout, the program finds `host/target` by itself. `YEBISU_PARTS`
    names any other folder.
@@ -38,7 +38,7 @@ windows shall run before the first connection after a login.
 
 | Where | What |
 | -- | -- |
-| `~/.local/state/yebisu-modhost` (mode 0700) | the sockets, `serve.log`, `window.log`, the index, `commits/` with the files of entries by commit, `gallery.json` with what is approved and installed, `tries.json` |
+| `~/.local/state/yebisu-modhost` (mode 0700) | the sockets, `window/herdr-app` where the parts have only `yebisu-window`, `serve.log`, `window.log`, the index, `commits/` with the files of entries by commit, `gallery.json` with what is approved and installed, `tries.json` |
 | `~/.config/herdr-app-ipad` | Herdr's app home for the iPad, apart from the desktop app's `herdr-app`. Its first `settings.json` turns updates and telemetry off, and its `shared.json` skips the welcome |
 
 It lies below the home folder because mods may only read files there. The spaces and
@@ -47,10 +47,16 @@ terminals are those of the person's own core, shared with the desktop app.
 
 ## The window
 
-`serve` starts `yebisu-window` with the shims first on the person's own `PATH`. When it
-ends by itself it starts again, after 0.1, 0.3, 0.9 and 2.7 s; the fifth end within two
-minutes leaves it down until a client comes or something is removed, and the client is
-told. One that answers nothing for 75 s is ended. It is ended with Herdr's own
+`serve` starts `yebisu-window` with the shims first on the person's own `PATH`. It runs
+under Herdr's name, as `window/herdr-app` of its parts, because mods and their tools look
+for that ([host/README.md](../../host/README.md), "Its name"); `status` gives the path. If
+the parts have only `yebisu-window`, that gets the name in the folder of the state. The
+folder is last on that `PATH`, so a mod that calls `herdr-app do …` gets
+the person's own Herdr or, on a host without one, this program.
+
+When it ends by itself it starts again, after 0.1, 0.3, 0.9 and 2.7 s; the fifth end
+within two minutes leaves it down until a client comes or something is removed, and the
+client is told. One that answers nothing for 75 s is ended. It is ended with Herdr's own
 `app.quit`, which saves documents; TERM and KILL follow after 12 and 14 s.
 
 With the window end the programs its mods started, also those in process groups of

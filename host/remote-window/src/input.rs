@@ -234,7 +234,7 @@ impl Inner {
     /// has at least one picture between a press and its release; here both may
     /// arrive together.
     fn settle(&self) {
-        if self.dirty.get() && self.visible.get() {
+        if self.dirty.get() && self.watched.get() {
             self.paint();
         }
     }
@@ -397,8 +397,10 @@ impl Inner {
     }
 
     /// As the windows of a desktop do it: a key that nothing handled types its
-    /// text. While the client composes, its input method does the typing.
+    /// text. While the client composes, its input method does the typing. With
+    /// Command a key has no text, as on a Mac: a terminal would type it.
     pub(crate) fn key_down(&self, key: &str, text: Option<String>, is_held: bool) {
+        let text = text.filter(|_| !self.modifiers.get().platform);
         let Some(keystroke) = self.keystroke(key, text) else {
             return;
         };

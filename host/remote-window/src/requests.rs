@@ -13,7 +13,7 @@
 //!
 //! The answer is `{"ok": true}`, with `text` for `paste` unless the person
 //! refused, or `{"ok": false}` when nobody is attached: the caller then runs
-//! the real program.
+//! the real program. A notification is also kept for the next client.
 
 use std::{
     collections::HashMap,
@@ -240,6 +240,15 @@ impl Requests {
             text: None,
         };
         if !self.outbox.is_attached() {
+            // The real program tells whoever sits at the host, if it can. The next
+            // client hears of it all the same.
+            match request {
+                Request::Notify { title, body, tag } => {
+                    self.outbox.post(HostControl::Notify { tag, title, body });
+                }
+                Request::NotifyEnd { tag } => self.outbox.post(HostControl::NotifyEnd { tag }),
+                _ => {}
+            }
             return Answer::default();
         }
         let control = match request {
@@ -323,12 +332,44 @@ fn is_timeout(error: &std::io::Error) -> bool {
 /// A place in the host's files, or anything else as a URL. What the client may
 /// open is the client's decision.
 pub(crate) fn open(target: String, reveal: bool) -> HostControl {
-    if target.starts_with('/') {
-        HostControl::OpenFile {
-            path: target,
-            reveal,
-        }
+    let path = if target.starts_with('/') {
+        Some(target.clone())
     } else {
-        HostControl::OpenUrl { url: target }
+        local_path(&target)
+    };
+    let Some(mut path) = path else {
+        return HostControl::OpenUrl { url: target };
+    };
+    // The client cannot look whether it is a folder.
+    if !reveal && !path.ends_with('/') && Path::new(&path).is_dir() {
+        path.push('/');
     }
+    HostControl::OpenFile { path, reveal }
 }
+
+/// Of a `file` address of this computer. One that is not UTF-8 stays an address.
+fn local_path(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let (host, path) = rest.split_at(rest.find('/')?);
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let path = path.split(['?', '#']).next()?.as_bytes();
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut at = 0;
+    while let Some(byte) = path.get(at) {
+        let digits = path.get(at + 1..at + 3).filter(|_| *byte == b'%');
+        let digits = digits.and_then(|digits| std::str::from_utf8(digits).ok());
+        let encoded = digits.and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        bytes.push(encoded.unwrap_or(*byte));
+        at += if encoded.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(bytes).ok()
+}
+
+#[cfg(test)]
+#[path = "requests_tests.rs"]
+mod tests;

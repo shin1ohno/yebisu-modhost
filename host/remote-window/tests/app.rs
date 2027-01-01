@@ -92,6 +92,33 @@ fn a_window_fits_the_client_and_is_active_while_it_is_shown() -> Outcome {
     Ok(())
 }
 
+/// As behind another app of a desktop: the app goes on, slowly, and tells the
+/// person what it finds.
+#[test]
+fn without_a_client_the_app_looks_once_a_second() -> Outcome {
+    let (host, mut client) = start("away")?;
+    client.tap("spin")?;
+    client.wait_for("turn 1")?;
+    assert!(!client.shows("away 1"));
+    drop(client);
+    std::thread::sleep(Duration::from_millis(3200));
+    let mut client = host.attach()?;
+    client.wait_for("active true")?;
+    let texts = client.texts();
+    let away = texts.iter().find_map(|text| text.strip_prefix("away "));
+    let (count, rest) = away.and_then(|away| away.split_once(' ')).ok_or("never")?;
+    let count: u32 = count.parse()?;
+    assert!((1..=5).contains(&count), "painted {count} times in 3.2 s");
+    assert_eq!(rest, "visible true");
+    let told = |control: &&HostControl| matches!(control, HostControl::Notify { tag, .. } if tag == "away");
+    assert_eq!(client.heard.iter().filter(told).count(), 1);
+    // The same where the iPad shows something else but stays connected.
+    let win = client.front();
+    client.send(ClientControl::Visible { win, on: false })?;
+    let is_new = move |client: &Client| client.heard.iter().filter(told).count() > 1;
+    client.until("told again", is_new)
+}
+
 #[test]
 fn a_tap_a_hover_and_a_long_press() -> Outcome {
     let (_host, mut client) = start("touch")?;
@@ -233,6 +260,20 @@ fn typing_composing_and_pasting() -> Outcome {
         ctrl: true,
         ..Mods::default()
     };
+    // Command and Enter is what the field knows as Control and Enter here; a key
+    // that nothing is bound to stays what it is.
+    let command = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    client.key("j", Some("j"), command)?;
+    let last = |client: &Client, keys: &str| {
+        let texts = client.texts();
+        texts
+            .iter()
+            .any(|text| text.starts_with("keys ") && text.ends_with(keys))
+    };
+    client.until("the key", |client| last(client, " cmd-j "))?;
     // A shortcut types nothing, and neither does a key that was handled.
     client.key("c", Some("c"), control)?;
     client.key("escape", Some("\u{1b}"), Mods::default())?;
@@ -241,7 +282,11 @@ fn typing_composing_and_pasting() -> Outcome {
         text: "\npasted".to_owned(),
     })?;
     client.wait_for("text <b漢字")?;
-    client.wait_for("pasted>")
+    client.wait_for("pasted>")?;
+    client.key("enter", Some("\n"), command)?;
+    client.wait_for("text <submitted>")?;
+    assert!(!last(&client, " cmd-enter "));
+    Ok(())
 }
 
 #[test]

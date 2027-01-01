@@ -76,10 +76,10 @@ index d5e19d0..56e7350 100644
              .tracked_focus_handle
              .as_ref()
 diff --git a/src/platform.rs b/src/platform.rs
-index 698363a..f8af29e 100644
+index 698363a..66a4e53 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -1409,6 +1409,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1409,6 +1409,26 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      }
      fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
      fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
@@ -90,6 +90,19 @@ index 698363a..f8af29e 100644
 +    /// YEBISU: the notes of the frame that the next [`Self::draw`] shows, and
 +    /// the key contexts around what has the keyboard.
 +    fn frame_notes(&self, _notes: &[crate::FrameNote], _focus: &[crate::KeyContext]) {}
++    /// YEBISU: the keystroke to look for in the keymap instead of the one that
++    /// was pressed, if this window's keyboard has other modifiers than the ones
++    /// the app is made for. `focus` are the key contexts around what has the
++    /// keyboard; `bound` counts what is bound to a keystroke within contexts.
++    /// Key listeners always get the key that was pressed.
++    fn keystroke_meant(
++        &self,
++        _pressed: &Keystroke,
++        _focus: &[crate::KeyContext],
++        _bound: &dyn Fn(&Keystroke, &[crate::KeyContext]) -> usize,
++    ) -> Option<Keystroke> {
++        None
++    }
      fn draw(&self, scene: &Scene);
      fn schedule_frame(&self) {}
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
@@ -121,7 +134,7 @@ index 1a27d0e..c21c5d3 100644
          paint_line(
              origin,
 diff --git a/src/window.rs b/src/window.rs
-index aa0198c..75be2bf 100644
+index aa0198c..d69ebc5 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -1052,7 +1052,56 @@ pub(crate) struct DeferredDraw {
@@ -263,3 +276,25 @@ index aa0198c..75be2bf 100644
      /// Updates the cursor style at the platform level. This method should only be called
      /// during the paint phase of element drawing.
      pub fn set_cursor_style(&mut self, style: CursorStyle, hitbox: &Hitbox) {
+@@ -6885,6 +6967,21 @@ impl Window {
+             currently_pending = PendingInput::default();
+         }
+ 
++        // YEBISU: the keymap may know the key by another modifier.
++        let meant = {
++            let keymap = cx.key_bindings();
++            let keymap = keymap.borrow();
++            let bound = |keystroke: &Keystroke, focus: &[KeyContext]| {
++                let mut input = currently_pending.keystrokes.clone();
++                input.push(keystroke.clone());
++                let (bindings, pending) = keymap.bindings_for_input(&input, focus);
++                bindings.len() + usize::from(pending)
++            };
++            self.platform_window
++                .keystroke_meant(&keystroke, &self.context_stack(), &bound)
++        };
++        let keystroke = meant.unwrap_or(keystroke);
++
+         let match_result = self.rendered_frame.dispatch_tree.dispatch_key(
+             currently_pending.keystrokes,
+             keystroke.clone(),

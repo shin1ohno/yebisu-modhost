@@ -15,10 +15,7 @@ use std::{
 use rustix::process::{Pid, Signal, kill_process_group};
 use yebisu_gallery::{shorten, tools::Programs};
 
-use crate::{
-    Result,
-    places::{Places, WINDOW},
-};
+use crate::{Result, places::Places};
 
 const TIME: Duration = Duration::from_secs(60);
 const MOST_BYTES: u64 = 64 << 10;
@@ -119,7 +116,9 @@ impl Isolation {
                 for (name, value) in variables(Path::new(INSIDE), &below(app)) {
                     command.arg("--setenv").arg(name).arg(value);
                 }
-                command.arg("--").arg(Path::new(PARTS).join(WINDOW));
+                let window = places.window();
+                let window = window.strip_prefix(&places.parts).unwrap_or(&window);
+                command.arg("--").arg(Path::new(PARTS).join(window));
                 command.arg("check").arg(below(target));
                 command
             }

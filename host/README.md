@@ -13,7 +13,7 @@ The contract with the client is docs/remote-scene.md in yebisu.
 | `herdr-app/` | git submodule of herdrdev/herdr-app, pinned; its own submodule is ghostty |
 | `platform/` | `gpui-pre-platform` 0.3.14 with one change: `YEBISU_REMOTE` selects the remote windows |
 | `remote-window/` | the remote windows, `yebisu-remote-window`; written here |
-| `patches/gpui-pre.patch` | what a frame also tells: where a finger can act and which text is where |
+| `patches/gpui-pre.patch` | what a frame also tells: where a finger can act and which text is where; and which shortcut a key of the iPad's keyboard is |
 | `.cargo/config.toml` | the replacements, as Cargo patches above the submodule |
 | `herdr-app.lock` | herdr-app's `Cargo.lock` with the replaced packages |
 | `Cargo.toml`, `Cargo.lock` | a workspace for the tests and lints of `platform` and `remote-window` |
@@ -24,7 +24,7 @@ The contract with the client is docs/remote-scene.md in yebisu.
 
 ```sh
 git submodule update --init --recursive host/herdr-app
-host/build.py              # host/target/yebisu-window, shims and defaults
+host/build.py              # host/target/window/herdr-app (also yebisu-window), shims, defaults
 host/build.py test         # tests of remote-window
 host/build.py clippy
 host/smoke.py              # runs it without a display, see "CI and smoke.py"
@@ -97,8 +97,48 @@ the socket cannot be made the program says why and exits with 1.
 Only a bare launch looks at `YEBISU_REMOTE`. `yebisu-window check …`, `do …` and
 the others work beside a running window, also when a mod runs them.
 
-Without a client every window is hidden and inactive and paints nothing. Mods'
-timers and the terminals go on.
+**Its name.** Mods and the tools they start look for Herdr by its process: a tool
+that takes orders only from the person asks whether `herdr-app` stands above it, and
+scripts run `pgrep -x herdr-app`. So the process has to be called that, in `comm`, in its
+first argument and as a file. The build therefore makes `window/herdr-app`, and `serve` runs
+that. Where only `yebisu-window` was installed, `serve` gives the same file a second name,
+`~/.local/state/yebisu-modhost/window/herdr-app`. Either folder is last on the window's
+`PATH`, because mods also call `herdr-app do …`. For the person it stays yebisu's: `ps`
+shows the path, and `yebisu-modhost status` and the logs say it. macOS is no exception
+although Herdr's process is `Herdr.app/Contents/MacOS/Herdr` there: a program with that
+path makes the command `herdr-app` of the person's own Herdr point to itself.
+
+The name is not enough for every tool. One that was looked at takes orders only from a
+`herdr-app` whose file lies where programs are installed: below `/usr` (not `/usr/local`),
+`/opt/local/bin`, `/nix/store` or Homebrew's `Cellar`, or in `~/.local/bin` or
+`~/.cargo/bin`. With the same build it refused everything from other folders and did as
+told from `/nix/store`. So a package should install `window/herdr-app` below `/usr/lib` or
+in the `Cellar`; from a home folder such a tool goes on refusing.
+
+**While nobody looks**, without a client or while the iPad shows something else, a
+window is like one of a desktop where the person works in another app: not active, but not
+hidden. Many mods notify only then, and many stop looking while a window is hidden. It is
+painted when something changed, at most once a second, and no picture is made of it. What
+the app notifies meanwhile waits for the next client. Measured on a four-core Linux
+host over 60 s: Herdr's first screen takes 0.43% of a core with a client and 0.38% without
+one; with four mods of the gallery it was 1.4% and 1.1 to 1.2%.
+
+**Programs of mods** run with a lower priority than the window (`nice` 10), because Herdr
+gives a view 50 ms by the clock to draw and shows "This view could not be rendered" when
+it takes longer. `fork` does it for every program a mod starts and for what these start in
+turn; Herdr's core and the terminals are started in another way and keep theirs. It counts
+where the window and those programs share one group of the scheduler: in a systemd service
+with accounting of processor time, in a container, and on macOS. Without such a group Linux
+divides the time by session, and every program of a mod has a session of its own. It does
+not help against programs that others start. What it gains was not measured.
+
+**A popup without a place** opens where the last press was, as in the official app
+(compared under Xvfb: moving the pointer changes nothing, and before the first press it
+opens at the top left).
+
+**`setBadge`** reaches the client only from a Mac. Herdr keeps the badge to itself and
+writes it on the tile of the Dock, where the window reads it; on Linux Herdr throws it away
+(`src/badge.rs`), and Herdr is not changed here.
 
 ## The shims
 

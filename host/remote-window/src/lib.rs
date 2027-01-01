@@ -12,6 +12,7 @@
 //! of their own.
 
 mod atlas;
+mod badge;
 mod campaign;
 mod convert;
 mod coverage;
@@ -19,12 +20,14 @@ mod debug;
 mod error;
 mod files;
 mod input;
+mod keymap;
 mod link;
 mod notes;
 mod outbox;
 mod outline;
 mod pickers;
 mod platform;
+mod priority;
 mod protocol;
 mod requests;
 mod shared;
@@ -51,5 +54,6 @@ pub fn socket() -> Option<PathBuf> {
 /// to work without a display.
 pub fn platform(inner: Rc<dyn Platform>, socket: &Path) -> Result<Rc<dyn Platform>> {
     let link = link::Link::listen(socket)?;
+    priority::lower_children();
     Ok(Rc::new(platform::RemotePlatform::new(inner, link)))
 }

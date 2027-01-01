@@ -12,6 +12,8 @@ use yebisu_scene_wire::{HostControl, Notes, Scene, Viewport};
 
 /// More than this waiting means that the client no longer reads.
 const MAX_ITEMS: usize = 1024;
+/// Notifications kept for the next client; of more the oldest go.
+const MAX_NOTICES: usize = 32;
 
 /// A scene on its way, with what is under it.
 #[derive(Clone)]
@@ -47,10 +49,47 @@ pub(crate) struct Restart {
     pub viewport: Viewport,
 }
 
+/// What is told to a client that comes later.
+#[derive(Default)]
+struct Kept {
+    /// What was said about notifications while nobody was there, the last word
+    /// for each tag.
+    notices: VecDeque<HostControl>,
+    /// Stands until another one takes its place. Empty when there is none.
+    badge: String,
+}
+
+impl Kept {
+    fn notice(&mut self, control: HostControl) {
+        let Some(tag) = notice_tag(&control).map(str::to_owned) else {
+            return;
+        };
+        if !tag.is_empty() {
+            self.notices.retain(|old| notice_tag(old) != Some(&tag));
+        }
+        self.notices.push_back(control);
+        if self.notices.len() > MAX_NOTICES {
+            // An end matters only to a client that saw the beginning.
+            let is_end = |notice: &HostControl| matches!(notice, HostControl::NotifyEnd { .. });
+            let oldest = self.notices.iter().position(is_end).unwrap_or(0);
+            self.notices.remove(oldest);
+        }
+    }
+}
+
+/// `None` when it is about something else.
+fn notice_tag(control: &HostControl) -> Option<&str> {
+    match control {
+        HostControl::Notify { tag, .. } | HostControl::NotifyEnd { tag } => Some(tag),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// The link the contents are for; 0 when nobody is attached.
     link: u64,
+    kept: Kept,
     work: Work,
     shots: VecDeque<Shot>,
     /// The writer could send a scene at once.
@@ -70,12 +109,27 @@ impl Outbox {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Empties the box for a new link, which ends the one before.
-    pub fn open(&self, link: u64) {
-        *self.state() = State {
+    /// Empties the box for a new link, which ends the one before. `hello` is its
+    /// first message, then comes what was kept for it.
+    pub fn open(&self, link: u64, hello: HostControl) {
+        let mut state = self.state();
+        let mut kept = std::mem::take(&mut state.kept);
+        let badge = (!kept.badge.is_empty()).then(|| HostControl::Badge {
+            text: kept.badge.clone(),
+        });
+        let notices = std::mem::take(&mut kept.notices);
+        let first = [hello].into_iter().chain(badge).chain(notices);
+        let items = first.map(|control| Item::Control(Box::new(control)));
+        *state = State {
             link,
+            kept,
+            work: Work {
+                items: items.collect(),
+                ..Work::default()
+            },
             ..State::default()
         };
+        drop(state);
         self.changed.notify_all();
     }
 
@@ -85,7 +139,10 @@ impl Outbox {
         if state.link != link {
             return false;
         }
-        *state = State::default();
+        *state = State {
+            kept: std::mem::take(&mut state.kept),
+            ..State::default()
+        };
         drop(state);
         self.changed.notify_all();
         true
@@ -108,7 +165,15 @@ impl Outbox {
     }
 
     fn change(&self, link: Option<u64>, change: impl FnOnce(&mut State)) {
-        let mut state = self.state();
+        self.change_in(self.state(), link, change);
+    }
+
+    fn change_in(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        link: Option<u64>,
+        change: impl FnOnce(&mut State),
+    ) {
         let other = link.is_some_and(|link| link != state.link);
         if state.link == 0 || state.broken || other {
             return;
@@ -123,9 +188,17 @@ impl Outbox {
         self.changed.notify_all();
     }
 
-    /// Dropped when nobody is attached.
+    /// When nobody is attached, only notifications and the badge are kept.
     pub fn post(&self, control: HostControl) {
-        self.change(None, |state| {
+        let mut state = self.state();
+        if let HostControl::Badge { text } = &control {
+            state.kept.badge.clone_from(text);
+        }
+        if state.link == 0 {
+            state.kept.notice(control);
+            return;
+        }
+        self.change_in(state, None, |state| {
             state.work.items.push_back(Item::Control(Box::new(control)));
         });
     }

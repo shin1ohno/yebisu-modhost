@@ -27,6 +27,10 @@ fn pong(n: u32) -> HostControl {
     HostControl::Pong { n }
 }
 
+fn hello() -> HostControl {
+    pong(1000)
+}
+
 fn take(outbox: &Outbox, link: u64, ready: bool) -> Option<Work> {
     outbox.take(link, ready, || {})
 }
@@ -43,14 +47,15 @@ fn controls(work: &Work) -> Vec<HostControl> {
 #[test]
 fn control_messages_come_in_order_and_before_the_scene() -> Result<(), &'static str> {
     let outbox = Outbox::default();
-    outbox.open(1);
+    outbox.open(1, hello());
     for n in 0..5 {
         outbox.post(pong(n));
     }
     outbox.show(1, shot(1, 10));
     outbox.post(pong(5));
     let work = take(&outbox, 1, true).ok_or("ended")?;
-    assert_eq!(controls(&work), (0..6).map(pong).collect::<Vec<_>>());
+    let expected: Vec<_> = [hello()].into_iter().chain((0..6).map(pong)).collect();
+    assert_eq!(controls(&work), expected);
     assert_eq!(work.shot.map(|shot| shot.scene.width), Some(10));
     Ok(())
 }
@@ -58,7 +63,7 @@ fn control_messages_come_in_order_and_before_the_scene() -> Result<(), &'static 
 #[test]
 fn only_the_newest_scene_of_a_window_waits() -> Result<(), &'static str> {
     let outbox = Outbox::default();
-    outbox.open(1);
+    outbox.open(1, hello());
     let fling = Shot {
         after_fling: true,
         ..shot(1, 10)
@@ -84,19 +89,19 @@ fn only_the_newest_scene_of_a_window_waits() -> Result<(), &'static str> {
 #[test]
 fn a_closed_window_shows_nothing_more() -> Result<(), &'static str> {
     let outbox = Outbox::default();
-    outbox.open(1);
+    outbox.open(1, hello());
     outbox.show(1, shot(1, 10));
     outbox.close_window(1);
     let work = take(&outbox, 1, true).ok_or("ended")?;
     assert!(work.shot.is_none());
-    assert!(matches!(work.items.front(), Some(Item::Closed(1))));
+    assert!(matches!(work.items.back(), Some(Item::Closed(1))));
     Ok(())
 }
 
 #[test]
 fn a_restart_forgets_what_was_for_the_old_size() -> Result<(), &'static str> {
     let outbox = Outbox::default();
-    outbox.open(1);
+    outbox.open(1, hello());
     outbox.show(1, shot(1, 10));
     outbox.acknowledge(1, 1, 3);
     outbox.acknowledge(1, 1, 4);
@@ -118,15 +123,16 @@ fn a_new_link_ends_the_old_one() {
     let outbox = Outbox::default();
     assert!(!outbox.is_attached());
     outbox.post(pong(0));
-    outbox.open(1);
+    outbox.open(1, hello());
     outbox.post(pong(1));
-    outbox.open(2);
+    outbox.open(2, hello());
     assert!(take(&outbox, 1, true).is_none());
     // Scenes for the size of the old client are not for the new one.
     outbox.show(1, shot(1, 10));
     outbox.post(pong(2));
     let work = take(&outbox, 2, true);
-    assert!(work.is_some_and(|work| work.shot.is_none() && controls(&work) == [pong(2)]));
+    let expected = [hello(), pong(2)];
+    assert!(work.is_some_and(|work| work.shot.is_none() && controls(&work) == expected));
     assert!(!outbox.close(1));
     assert!(outbox.is_attached());
     assert!(outbox.close(2));
@@ -136,7 +142,7 @@ fn a_new_link_ends_the_old_one() {
 #[test]
 fn a_client_that_does_not_read_is_given_up() {
     let outbox = Outbox::default();
-    outbox.open(1);
+    outbox.open(1, hello());
     for n in 0..=MAX_ITEMS as u32 {
         outbox.post(pong(n));
     }
@@ -148,7 +154,8 @@ fn a_client_that_does_not_read_is_given_up() {
 #[test]
 fn painting_waits_until_a_scene_would_leave() {
     let outbox = Arc::new(Outbox::default());
-    outbox.open(1);
+    outbox.open(1, hello());
+    assert!(take(&outbox, 1, false).is_some());
     assert!(!outbox.wants_scene(1));
     let (told, hears) = std::sync::mpsc::channel();
     let writer = {
@@ -174,7 +181,7 @@ fn painting_waits_until_a_scene_would_leave() {
 #[test]
 fn flushing_waits_for_the_writer_but_not_for_ever() {
     let outbox = Outbox::default();
-    outbox.open(1);
+    outbox.open(1, hello());
     outbox.show(1, shot(1, 10));
     let start = Instant::now();
     outbox.flush(1, Duration::from_millis(30));
@@ -192,4 +199,75 @@ fn flushing_waits_for_the_writer_but_not_for_ever() {
         outbox.close(1);
     });
     assert!(start.elapsed() < Duration::from_secs(30));
+}
+
+fn notify(tag: &str, title: &str) -> HostControl {
+    HostControl::Notify {
+        tag: tag.to_owned(),
+        title: title.to_owned(),
+        body: String::new(),
+    }
+}
+
+fn end(tag: &str) -> HostControl {
+    HostControl::NotifyEnd {
+        tag: tag.to_owned(),
+    }
+}
+
+fn heard(outbox: &Outbox, link: u64) -> Vec<HostControl> {
+    outbox.open(link, hello());
+    let work = take(outbox, link, true);
+    work.map(|work| controls(&work)).unwrap_or_default()
+}
+
+#[test]
+fn notifications_wait_for_the_next_client() {
+    let outbox = Outbox::default();
+    outbox.post(notify("a", "builds"));
+    outbox.post(notify("b", "asks"));
+    outbox.post(notify("", "one"));
+    outbox.post(notify("", "two"));
+    // Everything else is about a moment that has passed.
+    outbox.post(pong(0));
+    outbox.post(notify("a", "built"));
+    outbox.post(end("b"));
+    // The end too: a client may have seen the beginning.
+    let expected = [
+        hello(),
+        notify("", "one"),
+        notify("", "two"),
+        notify("a", "built"),
+        end("b"),
+    ];
+    assert_eq!(heard(&outbox, 1), expected);
+    // Told once, and what a client heard itself is not told again.
+    outbox.post(notify("c", "seen"));
+    assert_eq!(heard(&outbox, 2), [hello()]);
+    outbox.close(2);
+    outbox.post(notify("0", "first"));
+    outbox.post(end("gone"));
+    for n in 1..=MAX_NOTICES {
+        outbox.post(notify(&n.to_string(), "many"));
+    }
+    let heard = heard(&outbox, 3);
+    assert_eq!(heard.len(), 1 + MAX_NOTICES);
+    assert_eq!(heard.get(1), Some(&notify("1", "many")));
+}
+
+#[test]
+fn every_client_hears_of_the_badge_that_stands() {
+    let badge = |text: &str| HostControl::Badge {
+        text: text.to_owned(),
+    };
+    let outbox = Outbox::default();
+    outbox.post(badge("2"));
+    outbox.post(badge("3"));
+    outbox.post(notify("a", "waits"));
+    let expected = [hello(), badge("3"), notify("a", "waits")];
+    assert_eq!(heard(&outbox, 1), expected);
+    outbox.close(1);
+    assert_eq!(heard(&outbox, 2), [hello(), badge("3")]);
+    outbox.post(badge(""));
+    assert_eq!(heard(&outbox, 3), [hello()]);
 }

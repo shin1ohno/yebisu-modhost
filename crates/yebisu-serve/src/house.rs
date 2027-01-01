@@ -170,6 +170,8 @@ impl House {
                 "process": std::process::id(),
                 "herdr": self.herdr,
                 "window": format!("{:?}", self.window.state()),
+                // Called as Herdr's own, so it says here whose it is.
+                "program": self.places.herdr_program(),
                 "client": self.current().is_some(),
             }),
             Some("stop") => {

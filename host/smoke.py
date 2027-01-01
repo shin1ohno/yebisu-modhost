@@ -109,9 +109,8 @@ def install():
     for folder in (PROGRAM.parent, PARTS):
         folder.mkdir(parents=True, exist_ok=True)
     shutil.copy(SERVE, PROGRAM)
-    for name in ("yebisu-window", "yebisu-shim"):
-        shutil.copy(TARGET / name, PARTS / name)
-    for name in ("shims", "defaults"):
+    shutil.copy(TARGET / "yebisu-shim", PARTS / "yebisu-shim")
+    for name in ("window", "shims", "defaults"):
         shutil.copytree(TARGET / name, PARTS / name, symlinks=True, dirs_exist_ok=True)
     os.environ["PATH"] = f"{PROGRAM.parent}:{os.environ['PATH']}"
     if not shutil.which("herdr-core"):
@@ -127,8 +126,8 @@ def window_id(serve):
     shown = run("ps", "-A", "-ww", "-o", "pid=,ppid=,comm=").splitlines()
     for line in shown:
         process, parent, name = line.split(None, 2)
-        # `serve` may run it under Herdr's own name.
-        if int(parent) == serve and Path(name.strip()).name in ("herdr-app", "yebisu-window"):
+        # Under Herdr's own name, which mods look for.
+        if int(parent) == serve and Path(name.strip()).name == "herdr-app":
             return int(process)
     raise Failed("the resident program has no window\n" + "\n".join(shown))
 

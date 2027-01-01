@@ -287,7 +287,13 @@ impl Window {
         let mut path = OsString::from(places.shims());
         path.push(":");
         path.push(&self.inner.path);
-        let mut command = Command::new(places.window());
+        let program = places.name_window()?;
+        // Mods call `herdr-app`. The person's own goes first, if there is one.
+        if let Some(folder) = program.parent() {
+            path.push(":");
+            path.push(folder);
+        }
+        let mut command = Command::new(&program);
         for name in REMOVED {
             command.env_remove(name);
         }

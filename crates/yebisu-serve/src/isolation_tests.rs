@@ -1,6 +1,7 @@
 use std::{error::Error, fs, os::unix::fs::PermissionsExt};
 
 use super::*;
+use crate::places::WINDOW;
 
 type Test<T = ()> = std::result::Result<T, Box<dyn Error>>;
 

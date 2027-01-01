@@ -5,11 +5,14 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    PathBuilder, PathPromptOptions, Pixels, Platform, Point, Render, StatefulInteractiveElement,
-    Styled, SystemNotification, UTF16Selection, Window, WindowBounds, WindowKind, WindowOptions,
-    canvas, div, fill, linear_color_stop, linear_gradient, point, px, rgb, size,
+    EntityInputHandler, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
+    KeyBindingContextPredicate, MouseButton, ParentElement, PathBuilder, PathPromptOptions, Pixels,
+    Platform, Point, Render, StatefulInteractiveElement, Styled, SystemNotification,
+    UTF16Selection, Window, WindowBounds, WindowKind, WindowOptions, actions, canvas, div, fill,
+    linear_color_stop, linear_gradient, point, px, rgb, size,
 };
+
+actions!(app, [Submit]);
 
 pub struct Main {
     field: Entity<Field>,
@@ -23,6 +26,9 @@ pub struct Main {
     other: Option<gpui::AnyWindowHandle>,
     spins: bool,
     turns: usize,
+    /// How often it was painted with nobody in front of it, and what it knew.
+    away: String,
+    aways: usize,
 }
 
 impl Main {
@@ -54,6 +60,8 @@ impl Main {
             other: None,
             spins: false,
             turns: 0,
+            away: String::new(),
+            aways: 0,
         }
     }
 
@@ -69,6 +77,22 @@ impl Main {
         };
         let other = cx.open_window(options, |_, cx| cx.new(|_| Other { taps: 0 }));
         self.other = other.ok().map(Into::into);
+    }
+
+    /// As a mod does it: it looks when it is painted, and tells the person if
+    /// nobody is in front of the window.
+    fn look(&mut self, window: &Window, cx: &Context<Self>) {
+        if window.is_window_active() {
+            return;
+        }
+        self.aways += 1;
+        self.away = format!("away {} visible {}", self.aways, window.is_visible());
+        cx.show_system_notification(SystemNotification {
+            tag: "away".into(),
+            title: "Nobody looks".into(),
+            body: "".into(),
+            actions: Vec::new(),
+        });
     }
 
     fn pick(&mut self, multiple: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -101,6 +125,7 @@ impl Render for Main {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.spins {
             self.turns += 1;
+            self.look(window, cx);
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         let size = window.viewport_size();
@@ -120,6 +145,7 @@ impl Render for Main {
             format!("picked {}", self.picked),
             format!("clicked {}", self.clicked),
             format!("keys {}", self.keys),
+            self.away.clone(),
         ];
         let left = div()
             .flex()
@@ -251,7 +277,13 @@ impl Render for Main {
                 if key.modifiers.shift {
                     this.keys.push_str("shift-");
                 }
+                if key.modifiers.platform {
+                    this.keys.push_str("cmd-");
+                }
                 this.keys.push_str(&key.key);
+                if key.modifiers.platform && key.key_char.is_some() {
+                    this.keys.push_str(" with text");
+                }
                 this.keys.push(' ');
                 cx.notify();
             }))
@@ -334,6 +366,11 @@ impl Render for Field {
             .w(px(300.0))
             .h(px(30.0))
             .track_focus(&self.focus)
+            .key_context("Field")
+            .on_action(cx.listener(|this, _: &Submit, _, cx| {
+                this.text = "submitted".to_owned();
+                cx.notify();
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -440,6 +477,17 @@ impl EntityInputHandler for Field {
 /// Runs until the process is killed or the last window is gone.
 pub fn run(platform: Rc<dyn Platform>) {
     gpui::Application::with_platform(platform).run(|cx: &mut App| {
+        let os = cx.platform_info().os;
+        let field = KeyBindingContextPredicate::Identifier("Field".into());
+        let submit = KeyBinding::load_with_dummy_mapper(
+            "secondary-enter",
+            Box::new(Submit),
+            Some(Rc::new(field)),
+            false,
+            None,
+            os,
+        );
+        cx.bind_keys(submit);
         let options = WindowOptions::default();
         let opened = cx.open_window(options, |window, cx| cx.new(|cx| Main::new(window, cx)));
         if let Err(error) = opened {

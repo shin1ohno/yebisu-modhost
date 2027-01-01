@@ -22,7 +22,7 @@ use crate::{
     atlas::RemoteAtlas,
     convert::{Canvas, Converter},
     input::nowhere,
-    notes,
+    keymap, notes,
     outbox::Shot,
     shared::{LastFrame, Shared},
 };
@@ -60,7 +60,10 @@ pub(crate) struct Inner {
     pub shown: Cell<bool>,
     /// What the client was told: whether this is the main window.
     pub announced: Cell<Option<bool>>,
+    /// Nothing covers it. That does not mean that someone looks.
     pub visible: Cell<bool>,
+    /// A client has it on its screen now: only then a picture leaves.
+    pub watched: Cell<bool>,
     pub active: Cell<bool>,
     hovered: Cell<bool>,
 
@@ -146,6 +149,12 @@ impl Inner {
         }
     }
 
+    pub fn set_watched(&self, watched: bool) {
+        if self.watched.replace(watched) != watched && watched {
+            self.want_picture();
+        }
+    }
+
     pub fn set_active(&self, active: bool) {
         if self.active.replace(active) != active {
             call(&self.callbacks.active, |callback| callback(active));
@@ -203,12 +212,15 @@ impl Inner {
         });
     }
 
-    /// Lets GPUI paint, and sends the picture with what is under it.
+    /// Lets GPUI paint, and sends the picture with what is under it. Where
+    /// nobody looks, the views are only brought up to date: a picture that is
+    /// owed stays owed.
     pub fn paint(&self) {
         self.last_frame.set(Some(Instant::now()));
         self.dirty.set(false);
+        let watched = self.watched.get();
         let options = RequestFrameOptions {
-            require_presentation: self.owed.replace(false),
+            require_presentation: watched && self.owed.replace(false),
             force_render: self.incomplete.replace(false),
             ..RequestFrameOptions::default()
         };
@@ -281,6 +293,7 @@ impl RemoteWindow {
             shown: Cell::new(true),
             announced: Cell::default(),
             visible: Cell::default(),
+            watched: Cell::default(),
             active: Cell::default(),
             hovered: Cell::default(),
             pointer: Cell::new(nowhere()),
@@ -523,15 +536,30 @@ impl PlatformWindow for RemoteWindow {
     }
 
     fn frame_notes(&self, notes: &[FrameNote], focus: &[KeyContext]) {
-        if self.0.visible.get() {
+        if self.0.watched.get() {
             *self.0.next_notes.borrow_mut() = notes::notes(notes, self.0.canvas());
         }
-        let terminal = focus.iter().any(|context| context.contains("Terminal"));
+        let terminal = focus
+            .iter()
+            .any(|context| context.contains(keymap::TERMINAL));
         self.0.in_terminal.set(terminal);
     }
 
+    /// A Mac's own apps know the Command key.
+    fn keystroke_meant(
+        &self,
+        pressed: &Keystroke,
+        focus: &[KeyContext],
+        bound: &dyn Fn(&Keystroke, &[KeyContext]) -> usize,
+    ) -> Option<Keystroke> {
+        if cfg!(target_os = "macos") {
+            return None;
+        }
+        keymap::meant(pressed, focus, bound)
+    }
+
     fn draw(&self, scene: &gpui::Scene) {
-        if !self.0.visible.get() {
+        if !self.0.watched.get() {
             return;
         }
         let mut converter = self.0.converter.borrow_mut();

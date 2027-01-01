@@ -1,18 +1,21 @@
 //! What the windows have in common: the client, the order of the windows, and
 //! the two loops of the main thread that bring input in and pictures out.
 //!
-//! Who looks at a window decides what the app believes. Without a client every
-//! window is hidden and inactive and paints nothing, so an app with nobody in
-//! front of it marks nothing as seen and takes no terminal's size.
+//! Who looks at a window decides what the app believes. Without a client the
+//! windows are like those of a desktop where the person works in another app:
+//! inactive, so nothing is marked as seen and mods notify, but not hidden, so
+//! mods go on looking for what they notify about. They are painted once a second
+//! at most, only as far as the app itself: no picture is made of it.
 
 use std::{
     cell::{Cell, RefCell},
-    pin::Pin,
+    pin::{Pin, pin},
     rc::{Rc, Weak},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
 
+use futures::future::select;
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, DisplayId, ForegroundExecutor, Pixels,
     PlatformDisplay, Point, Size, SystemNotificationResponse, WindowAppearance, px, size,
@@ -29,6 +32,8 @@ use crate::{
 
 /// The shortest time between two pictures of a window.
 pub(crate) const FRAME: Duration = Duration::from_millis(16);
+/// The same while nobody looks. Mods find out about things when they are painted.
+pub(crate) const IDLE_FRAME: Duration = Duration::from_secs(1);
 /// How long the main thread waits for a tool, see [`Shared::show`].
 const TOOL_TIME: Duration = Duration::from_millis(250);
 /// Events taken in a row before others on the main thread get their turn.
@@ -201,7 +206,7 @@ impl Shared {
 
     /// Tells every window whether it is seen and whether it has the keyboard,
     /// and the client which window is the large one. An ordinary window covers
-    /// all windows below it.
+    /// all windows below it, which are hidden then.
     fn arrange(&self) {
         self.rearranged.set(false);
         let windows = self.windows();
@@ -211,19 +216,24 @@ impl Shared {
         let front = windows.last().map(|front| front.id);
         // Leaving first, so that two windows never have the keyboard.
         for (at, window) in windows.iter().enumerate() {
-            let visible = attached && window.shown.get() && Some(at) >= first;
-            if !visible || Some(window.id) != front {
+            let covered = Some(at) < first;
+            let watched = attached && window.shown.get() && !covered;
+            if !watched || Some(window.id) != front {
                 window.set_active(false);
             }
-            if !visible {
+            if !watched {
+                window.set_watched(false);
+            }
+            if covered {
                 window.set_visible(false);
             }
         }
         let first = first.unwrap_or(0);
         for window in windows.iter().skip(first) {
+            window.set_visible(true);
             if attached && window.shown.get() {
                 window.announce(Some(window.id) == main);
-                window.set_visible(true);
+                window.set_watched(true);
                 if Some(window.id) == front {
                     window.set_active(true);
                 }
@@ -321,23 +331,28 @@ impl Shared {
     }
 
     /// Paints every window that asked for it, if the picture would leave at
-    /// once. Returns how long to wait for the ones that painted a moment ago.
+    /// once or stays here. Returns how long to wait for the first of the ones
+    /// that painted a moment ago.
     fn paint(&self) -> Option<Duration> {
         if self.rearranged.get() {
             self.arrange();
         }
-        let mut wait = None;
+        let mut wait: Option<Duration> = None;
         for window in self.windows() {
             if !window.dirty.get() || !window.visible.get() {
                 continue;
             }
-            if !self.link.outbox.wants_scene(self.link_id()) {
+            let watched = window.watched.get();
+            if watched && !self.link.outbox.wants_scene(self.link_id()) {
                 // The writer wakes us.
-                return None;
+                continue;
             }
+            let pause = if watched { FRAME } else { IDLE_FRAME };
             let since = window.last_frame.get().map(|last| last.elapsed());
-            match since.and_then(|since| FRAME.checked_sub(since)) {
-                Some(rest) if !rest.is_zero() => wait = wait.max(Some(rest)),
+            match since.and_then(|since| pause.checked_sub(since)) {
+                Some(rest) if !rest.is_zero() => {
+                    wait = Some(wait.map_or(rest, |wait| wait.min(rest)));
+                }
                 _ => window.paint(),
             }
         }
@@ -397,13 +412,39 @@ pub(crate) fn run(shared: Rc<Shared>, main: &ForegroundExecutor, background: Bac
         }
     })
     .detach();
+    #[cfg(target_os = "macos")]
+    {
+        let (shared, timer) = (shared.clone(), background.clone());
+        main.spawn(async move {
+            let mut last = String::new();
+            loop {
+                let badge = crate::badge::shown();
+                if badge != last {
+                    shared.post(crate::badge::message(&badge));
+                    last = badge;
+                }
+                timer.timer(crate::badge::LOOK).await;
+            }
+        })
+        .detach();
+    }
     main.spawn(async move {
         let wake = shared.wake.1.clone();
-        while wake.recv().await.is_ok() {
-            if let Some(wait) = shared.paint() {
-                background.timer(wait).await;
-                shared.wake();
+        let mut wait: Option<Duration> = None;
+        loop {
+            // A wait of a second must not hold up a client that attaches.
+            let woken = wake.recv();
+            match wait {
+                Some(wait) => {
+                    select(background.timer(wait), pin!(woken)).await;
+                }
+                None => {
+                    if woken.await.is_err() {
+                        return;
+                    }
+                }
             }
+            wait = shared.paint();
         }
     })
     .detach();
