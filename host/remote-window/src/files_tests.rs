@@ -118,3 +118,51 @@ fn a_file_comes_in_parts_that_fit() -> Outcome {
     }
     Ok(())
 }
+
+/// The client may look at what it was asked to open, and at nothing around it.
+#[test]
+fn an_opened_folder_leads_down_but_not_out() -> Outcome {
+    let folder = Folder::new("opened")?;
+    let at = |name: &str| folder.0.join(name);
+    let text = |name: &str| at(name).to_string_lossy().into_owned();
+    std::fs::create_dir_all(at("open/below"))?;
+    std::fs::create_dir_all(at("open-not"))?;
+    std::fs::write(at("open/below/a.txt"), "1")?;
+    std::os::unix::fs::symlink("below", at("open/inside"))?;
+    std::os::unix::fs::symlink("../open-not", at("open/outside"))?;
+    let opened = [at("open")];
+
+    let top = opened_page(&opened, &text("open"), 0);
+    assert_eq!((top.path, top.total), (text("open"), 3));
+    assert_eq!((top.parent, top.error.as_str()), (None, ""));
+    assert_eq!(opened_page(&opened, &text("open"), 2).entries.len(), 1);
+    for name in ["open/below", "open/inside"] {
+        let page = opened_page(&opened, &text(name), 0);
+        assert_eq!((page.path, page.total), (text(name), 1));
+        assert_eq!(page.parent, Some(text("open")));
+    }
+
+    let outside = [
+        text(""),
+        text("open-not"),
+        text("open/.."),
+        text("open/../open-not"),
+        text("open/../nothing"),
+        text("open/outside"),
+        "/".to_owned(),
+        "/nothing".to_owned(),
+    ];
+    for path in outside {
+        let page = opened_page(&opened, &path, 0);
+        assert_eq!((page.path, page.error.as_str()), (path, NOT_OPENED));
+        assert_eq!((page.total, page.entries, page.parent), (0, vec![], None));
+    }
+    assert_eq!(opened_page(&[], &text("open"), 0).error, NOT_OPENED);
+    for path in ["", "open"] {
+        assert!(!opened_page(&opened, path, 0).error.is_empty());
+    }
+    // It has gone since: then it says so.
+    let gone = opened_page(&opened, &text("open/gone"), 0).error;
+    assert!(!gone.is_empty() && gone != NOT_OPENED, "{gone}");
+    Ok(())
+}

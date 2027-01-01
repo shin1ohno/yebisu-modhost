@@ -4,6 +4,7 @@
 
 use std::{
     collections::VecDeque,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -14,6 +15,8 @@ use yebisu_scene_wire::{HostControl, Notes, Scene, Viewport};
 const MAX_ITEMS: usize = 1024;
 /// Notifications kept for the next client; of more the oldest go.
 const MAX_NOTICES: usize = 32;
+/// Folders that one client may look at; of more the oldest go.
+const MAX_OPENED: usize = 64;
 
 /// A scene on its way, with what is under it.
 #[derive(Clone)]
@@ -85,10 +88,25 @@ fn notice_tag(control: &HostControl) -> Option<&str> {
     }
 }
 
+/// The folder to look at for a place that the client is asked to open. A file by
+/// itself has none.
+fn opened_folder(control: &HostControl) -> Option<PathBuf> {
+    let HostControl::OpenFile { path, reveal } = control else {
+        return None;
+    };
+    let place = Path::new(path);
+    if *reveal {
+        return Some(place.parent().unwrap_or(place).to_owned());
+    }
+    path.ends_with('/').then(|| place.components().collect())
+}
+
 #[derive(Default)]
 struct State {
     /// The link the contents are for; 0 when nobody is attached.
     link: u64,
+    /// The folders that this link was asked to open.
+    opened: VecDeque<PathBuf>,
     kept: Kept,
     work: Work,
     shots: VecDeque<Shot>,
@@ -199,8 +217,29 @@ impl Outbox {
             return;
         }
         self.change_in(state, None, |state| {
+            if let Some(folder) = opened_folder(&control) {
+                state.opened.retain(|old| *old != folder);
+                state.opened.push_back(folder);
+                if state.opened.len() > MAX_OPENED {
+                    state.opened.pop_front();
+                }
+            }
             state.work.items.push_back(Item::Control(Box::new(control)));
         });
+    }
+
+    /// For this link only, not for one that took its place meanwhile.
+    pub fn answer(&self, link: u64, control: HostControl) {
+        self.change(Some(link), |state| {
+            state.work.items.push_back(Item::Control(Box::new(control)));
+        });
+    }
+
+    /// The folders that this link was asked to open.
+    pub fn opened(&self, link: u64) -> Vec<PathBuf> {
+        let state = self.state();
+        let opened = state.opened.iter().filter(|_| state.link == link);
+        opened.cloned().collect()
     }
 
     /// Announces the window that fills the client.

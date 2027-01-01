@@ -17,6 +17,9 @@ use crate::{files, outbox::Outbox};
 
 /// Paths of one answer.
 const MAX_PICKED: usize = 1000;
+/// In the place of a picker's number, which begin at 1: the client looks at a
+/// folder that `open_file` named.
+const NO_PICKER: u32 = 0;
 
 type Files = anyhow::Result<Option<Vec<PathBuf>>>;
 type Place = anyhow::Result<Option<PathBuf>>;
@@ -132,7 +135,10 @@ impl Pickers {
     }
 
     /// Lists a folder away from the main thread, while its picker is open.
-    pub fn browse(&self, id: u32, path: String, offset: u32) {
+    pub fn browse(&self, link: u64, id: u32, path: String, offset: u32) {
+        if id == NO_PICKER {
+            return self.look(link, path, offset);
+        }
         let state = self.state.borrow();
         let (Some(open), Some(executor)) = (state.open.get(&id), &*self.executor.borrow()) else {
             return;
@@ -147,6 +153,21 @@ impl Pickers {
             .spawn(async move {
                 let page = files::page(&path, offset);
                 outbox.post(HostControl::Folder { id, page });
+            })
+            .detach();
+    }
+
+    /// Lists a folder that this link was asked to open, or one below it.
+    fn look(&self, link: u64, path: String, offset: u32) {
+        let Some(executor) = &*self.executor.borrow() else {
+            return;
+        };
+        let outbox = self.outbox.clone();
+        executor
+            .spawn(async move {
+                let page = files::opened_page(&outbox.opened(link), &path, offset);
+                let id = NO_PICKER;
+                outbox.answer(link, HostControl::Folder { id, page });
             })
             .detach();
     }

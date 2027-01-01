@@ -271,3 +271,43 @@ fn every_client_hears_of_the_badge_that_stands() {
     outbox.post(badge(""));
     assert_eq!(heard(&outbox, 3), [hello()]);
 }
+
+/// What a link was asked to open is for that link alone.
+#[test]
+fn opened_folders_belong_to_their_link() -> Result<(), &'static str> {
+    let outbox = Outbox::default();
+    let open = |path: &str, reveal| {
+        outbox.post(HostControl::OpenFile {
+            path: path.to_owned(),
+            reveal,
+        });
+    };
+    let opened = |link| -> Vec<String> {
+        let folders = outbox.opened(link).into_iter();
+        folders.map(|it| it.display().to_string()).collect()
+    };
+    // Nobody is there to hear it.
+    open("/before/", false);
+    outbox.open(1, hello());
+    assert!(opened(1).is_empty());
+    open("/a/b/", false);
+    open("/a/file", false);
+    open("/c/file", true);
+    open("/", true);
+    open("/a/b/", false);
+    assert_eq!(opened(1), ["/c", "/", "/a/b"]);
+    assert!(opened(2).is_empty());
+    for at in 0..MAX_OPENED {
+        open(&format!("/many/{at}/"), false);
+    }
+    assert_eq!(opened(1).len(), MAX_OPENED);
+    assert_eq!(opened(1).first().map(String::as_str), Some("/many/0"));
+
+    outbox.open(2, hello());
+    assert!(opened(1).is_empty() && opened(2).is_empty());
+    outbox.answer(1, pong(1));
+    outbox.answer(2, pong(2));
+    let work = take(&outbox, 2, false).ok_or("ended")?;
+    assert_eq!(controls(&work), [hello(), pong(2)]);
+    Ok(())
+}

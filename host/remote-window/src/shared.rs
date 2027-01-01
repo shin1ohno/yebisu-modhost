@@ -318,7 +318,9 @@ impl Shared {
                 windows.iter().for_each(|window| window.want_picture());
             }
             ClientControl::Picked { id, paths } => self.pickers.picked(id, paths),
-            ClientControl::Browse { id, path, offset } => self.pickers.browse(id, path, offset),
+            ClientControl::Browse { id, path, offset } => {
+                self.pickers.browse(self.link_id(), id, path, offset);
+            }
             ClientControl::NotifyOpen { tag } => {
                 let callback = self.on_notification.borrow_mut().take();
                 if let Some(mut callback) = callback {

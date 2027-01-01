@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use support::{Client, Host, Outcome};
 use yebisu_scene_wire::{
-    ClientControl, HostControl, Kinds, Mods, Paint, Phase, Pick, ResyncReason, Viewport,
-    limits::MAX_UNACKNOWLEDGED,
+    ClientControl, FolderPage, HostControl, Kinds, Mods, Paint, Phase, Pick, ResyncReason,
+    Viewport, limits::MAX_UNACKNOWLEDGED,
 };
 
 /// Not a test: the process that [`Host::start`] runs.
@@ -336,6 +336,48 @@ fn what_the_app_wants_from_the_device() -> Outcome {
         tag: "tag".to_owned(),
     })?;
     client.wait_for("clicked tag")
+}
+
+/// Looks at a folder without a picker.
+fn look(client: &mut Client, path: &str) -> Outcome<FolderPage> {
+    let count = client.heard.len();
+    client.send(ClientControl::Browse {
+        id: 0,
+        path: path.to_owned(),
+        offset: 0,
+    })?;
+    let page = |client: &Client| {
+        let mut heard = client.heard.iter().skip(count);
+        heard.find_map(|control| match control {
+            HostControl::Folder { id: 0, page } if page.path == path => Some(page.clone()),
+            _ => None,
+        })
+    };
+    client.until("an answer", |client| page(client).is_some())?;
+    page(client).ok_or_else(|| "no answer".into())
+}
+
+/// The client can look at the folder of a file that the app wanted to show, as long
+/// as this connection lasts.
+#[test]
+fn a_folder_the_app_opened_can_be_looked_at() -> Outcome {
+    let (host, mut client) = start("look")?;
+    let has_hosts = |page: &FolderPage| page.entries.iter().any(|entry| entry.name == "hosts");
+    let page = look(&mut client, "/etc")?;
+    assert!(page.entries.is_empty() && !page.error.is_empty());
+    client.tap("a file")?;
+    client.until("the file", |client| {
+        let mut heard = client.heard.iter();
+        heard.any(|control| matches!(control, HostControl::OpenFile { .. }))
+    })?;
+    let page = look(&mut client, "/etc")?;
+    assert!(has_hosts(&page) && page.error.is_empty(), "{page:?}");
+    let page = look(&mut client, "/")?;
+    assert!(page.entries.is_empty() && !page.error.is_empty());
+    drop(client);
+    let mut client = host.attach()?;
+    assert!(!has_hosts(&look(&mut client, "/etc")?));
+    Ok(())
 }
 
 fn pickers(client: &Client) -> Vec<(u32, Pick)> {

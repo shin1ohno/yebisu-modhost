@@ -4,7 +4,7 @@
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::Path,
+    path::{Component, Path, PathBuf},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -15,6 +15,7 @@ const PAGE_BYTES: usize = MAX_CONTROL_MESSAGE / 4 * 3;
 const PAGE_ENTRIES: usize = 500;
 /// Bytes of a file in one message: base64 makes four of three.
 const PART_BYTES: u64 = 45_000;
+const NOT_OPENED: &str = "Only the folder that was opened and what is in it can be shown.";
 
 /// Answers `fetch`.
 pub(crate) fn content(id: u32, path: &str, offset: u64) -> HostControl {
@@ -42,6 +43,51 @@ fn read_part(path: &Path, offset: u64) -> std::io::Result<(u64, Vec<u8>)> {
     let mut bytes = Vec::new();
     file.take(PART_BYTES).read_to_end(&mut bytes)?;
     Ok((about.len(), bytes))
+}
+
+/// The same for a folder that the client only looks at: one of `opened`, which
+/// were named to it, or one below. Links count as what they lead to, so none
+/// leads out.
+pub(crate) fn opened_page(opened: &[PathBuf], path: &str, offset: u32) -> FolderPage {
+    let asked = Path::new(path);
+    let none = |error: String| FolderPage {
+        path: path.to_owned(),
+        offset,
+        error,
+        ..FolderPage::default()
+    };
+    if !asked.is_absolute() {
+        return none("Not an absolute path.".to_owned());
+    }
+    let real = match std::fs::canonicalize(asked) {
+        Ok(real) => real,
+        // It has gone since.
+        Err(error) if opened.iter().any(|folder| asked.starts_with(folder)) && is_plain(asked) => {
+            return none(error.to_string());
+        }
+        Err(_) => return none(NOT_OPENED.to_owned()),
+    };
+    let opened = opened
+        .iter()
+        .filter_map(|it| std::fs::canonicalize(it).ok());
+    let opened: Vec<_> = opened.collect();
+    let is_opened = |real: &Path| opened.iter().any(|folder| real.starts_with(folder));
+    if !is_opened(&real) {
+        return none(NOT_OPENED.to_owned());
+    }
+    let parent = asked.parent().filter(|parent| {
+        let real = std::fs::canonicalize(parent);
+        real.is_ok_and(|real| is_opened(&real))
+    });
+    FolderPage {
+        path: path.to_owned(),
+        parent: parent.and_then(Path::to_str).map(str::to_owned),
+        ..page(&real, offset)
+    }
+}
+
+fn is_plain(path: &Path) -> bool {
+    !path.components().any(|part| part == Component::ParentDir)
 }
 
 /// Entries of a folder from `offset` on, as many as fit into a message. Names
