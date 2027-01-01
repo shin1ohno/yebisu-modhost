@@ -7,17 +7,26 @@ use std::{
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::{Error, Result};
+use crate::{Error, Result, memory};
 
 /// How often a running program is looked at.
 const LOOK: Duration = Duration::from_millis(50);
-const MOST_COMPLAINT: u64 = 4 << 10;
+/// The same for its memory, which takes longer.
+const LOOK_AT_MEMORY: Duration = Duration::from_millis(400);
+/// Of a program with its helpers. The largest repository of the gallery needs less
+/// than a third.
+const MOST_MEMORY: u64 = 2 << 30;
+const MOST_COMPLAINT: usize = 4 << 10;
 
 /// Settings of the network that a program may take over.
 const NETWORK: [&str; 16] = [
@@ -45,6 +54,9 @@ pub struct Program<'a> {
     limit: Duration,
     /// Looked at while it runs; an error stops it.
     watch: Option<&'a dyn Fn() -> Result<()>>,
+    /// Lines it printed so far.
+    lines: Arc<AtomicUsize>,
+    most_memory: u64,
 }
 
 impl<'a> Program<'a> {
@@ -63,6 +75,8 @@ impl<'a> Program<'a> {
             name,
             limit,
             watch: None,
+            lines: Arc::default(),
+            most_memory: MOST_MEMORY,
         }
     }
 
@@ -86,6 +100,12 @@ impl<'a> Program<'a> {
         self
     }
 
+    /// Counts the lines it prints while it runs, for a `watch`.
+    pub fn count(mut self, lines: &Arc<AtomicUsize>) -> Self {
+        self.lines = lines.clone();
+        self
+    }
+
     /// Runs it to its end and returns what it printed.
     pub fn run(mut self) -> Result<String> {
         let name = self.name;
@@ -97,9 +117,12 @@ impl<'a> Program<'a> {
                 _ => error.to_string(),
             })
         })?;
-        let said = child.stdout.take().map(reader);
-        let complained = child.stderr.take().map(reader);
+        let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+        let lines = self.lines.clone();
+        let said = child.stdout.take().map(|out| reader(out, lines));
+        let complained = child.stderr.take().map(|out| reader(out, Arc::default()));
         let start = Instant::now();
+        let mut weighed = start;
         let ended = loop {
             if let Some(status) = child.try_wait()? {
                 break Ok(status);
@@ -112,10 +135,15 @@ impl<'a> Program<'a> {
                 let seconds = self.limit.as_secs();
                 break Err(failed(format!("took longer than {seconds} seconds")));
             }
+            if weighed.elapsed() > LOOK_AT_MEMORY {
+                weighed = Instant::now();
+                if group.is_some_and(|group| memory::of_group(group) > self.most_memory) {
+                    break Err(failed("needs too much memory".to_owned()));
+                }
+            }
             thread::sleep(LOOK);
         };
         if ended.is_err() {
-            let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
             if let Some(group) = group {
                 let _ = kill_process_group(group, Signal::KILL);
             }
@@ -149,12 +177,27 @@ fn reason(complaint: &str) -> String {
 }
 
 /// Reads everything, so that the program never waits, and keeps the start.
-fn reader(from: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+fn reader(
+    from: impl Read + Send + 'static,
+    lines: Arc<AtomicUsize>,
+) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut from = from;
         let mut start = Vec::new();
-        let _ = from.by_ref().take(MOST_COMPLAINT).read_to_end(&mut start);
-        let _ = std::io::copy(&mut from, &mut std::io::sink());
+        let mut some = [0; 16 << 10];
+        loop {
+            let count = match from.read(&mut some) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let some = some.get(..count).unwrap_or_default();
+            let ends = some.iter().filter(|byte| **byte == b'\n').count();
+            lines.fetch_add(ends, Ordering::Relaxed);
+            let left = MOST_COMPLAINT.saturating_sub(start.len());
+            start.extend_from_slice(some.get(..left.min(count)).unwrap_or_default());
+        }
         String::from_utf8_lossy(&start).into_owned()
     })
 }

@@ -14,6 +14,7 @@ mod error;
 pub mod index;
 pub mod install;
 pub mod licence;
+mod memory;
 pub mod place;
 mod program;
 pub mod scan;

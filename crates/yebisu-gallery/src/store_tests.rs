@@ -80,6 +80,51 @@ fn old_commits_make_room_unless_they_are_kept() -> Test {
     Ok(())
 }
 
+fn git(root: &Path, args: &[&str], given: &str) -> Test<String> {
+    let mut child = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        std::io::Write::write_all(&mut stdin, given.as_bytes())?;
+    }
+    Ok(String::from_utf8(child.wait_with_output()?.stdout)?
+        .trim()
+        .to_owned())
+}
+
+fn commit_tree(root: &Path, tree: &str) -> Test<String> {
+    let name = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+    let commit = ["commit-tree", tree, "-m", "x"];
+    let head = git(root, &[&name[..], &commit].concat(), "")?;
+    git(root, &["update-ref", "HEAD", &head], "")?;
+    Ok(head)
+}
+
+/// Git reads all names before it writes the first file, so a limit on the disk
+/// comes too late.
+#[test]
+fn more_names_than_memory_are_too_large_before_they_are_read() -> Test {
+    let world = World::new()?;
+    let root = world.path("repositories/evil/bomb");
+    put(&root, "a", "")?;
+    commit(&root)?;
+    let mut entry = format!("100644 blob {}", git(&root, &["rev-parse", "HEAD:a"], "")?);
+    // 200 folders with 200 folders and so on: 1.6 billion files.
+    for _ in 0..4 {
+        let all: String = (0..200).map(|at| format!("{entry}\t{at}\n")).collect();
+        entry = format!("040000 tree {}", git(&root, &["mktree"], &all)?);
+    }
+    let tree = entry.rsplit(' ').next().unwrap_or_default();
+    let head = commit_tree(&root, tree)?;
+    let fetched = store(&world).fetch("evil/bomb", &head);
+    assert!(matches!(fetched, Err(Error::TooLarge(_))), "{fetched:?}");
+    assert_eq!(fs::read_dir(world.path("store"))?.count(), 0);
+    Ok(())
+}
+
 /// A few kilobytes of Git can name more files than a disk has room for.
 #[test]
 fn many_empty_files_are_too_large() -> Test {
@@ -89,32 +134,13 @@ fn many_empty_files_are_too_large() -> Test {
         put(&root, &format!("a/{file}"), "")?;
     }
     commit(&root)?;
-    let git = |args: &[&str], given: &str| -> Test<String> {
-        let mut child = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            std::io::Write::write_all(&mut stdin, given.as_bytes())?;
-        }
-        Ok(String::from_utf8(child.wait_with_output()?.stdout)?
-            .trim()
-            .to_owned())
-    };
     // The same folder 400 times.
-    let tree = git(&["rev-parse", "HEAD:a"], "")?;
+    let tree = git(&root, &["rev-parse", "HEAD:a"], "")?;
     let all: String = (0..400)
         .map(|at| format!("040000 tree {tree}\td{at}\n"))
         .collect();
-    let tree = git(&["mktree"], &all)?;
-    let name = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
-    let head = git(
-        &[&name[..], &["commit-tree", &tree, "-m", "x"]].concat(),
-        "",
-    )?;
-    git(&["update-ref", "HEAD", &head], "")?;
+    let tree = git(&root, &["mktree"], &all)?;
+    let head = commit_tree(&root, &tree)?;
     let mut store = store(&world);
     store.most.names = 5_000;
     let fetched = store.fetch("evil/bomb", &head);

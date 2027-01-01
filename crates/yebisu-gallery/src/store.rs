@@ -6,6 +6,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -85,9 +89,15 @@ impl Store {
 
     fn fetch_to(&self, folder: &Path, repository: &str, commit: &str) -> Result<()> {
         fs::create_dir_all(folder)?;
+        // Lines that git prints, which only `ls-tree` does.
+        let counted = Arc::new(AtomicUsize::new(0));
+        let too_large = || Error::TooLarge(repository.into());
         let watch = || {
+            if counted.load(Ordering::Relaxed) > self.most.names {
+                return Err(too_large());
+            }
             if Weight::of(folder, self.most).is_above(self.most) {
-                return Err(Error::TooLarge(repository.into()));
+                return Err(too_large());
             }
             Ok(())
         };
@@ -127,6 +137,7 @@ impl Store {
                 .folder(folder)
                 .args(plain)
                 .args(args)
+                .count(&counted)
                 .watch(&watch)
                 .run()
         };
@@ -148,6 +159,11 @@ impl Store {
             commit,
         ];
         git(&fetch)?;
+        // `checkout` reads all names before it writes the first file, and a few
+        // kilobytes can name more than there is memory for.
+        git(&["ls-tree", "-r", "-t", "--name-only", commit, "--"])?;
+        watch()?;
+        counted.store(0, Ordering::Relaxed);
         git(&["checkout", "--quiet", "--detach", commit, "--"])?;
         if git(&["rev-parse", "HEAD"])?.trim() != commit {
             return Err(Error::Commit);

@@ -39,3 +39,18 @@ fn a_program_and_its_helpers_end_in_time() -> Test {
     );
     Ok(())
 }
+
+#[test]
+fn a_program_that_takes_all_memory_is_ended() {
+    // One endless line, which `tail` has to keep.
+    let mut hungry = shell(
+        "head -c 400000000 /dev/zero | tail",
+        Duration::from_secs(60),
+    );
+    hungry.most_memory = 50 << 20;
+    let why = hungry.run().map_err(|error| error.to_string());
+    assert!(
+        why.as_ref().is_err_and(|why| why.contains("memory")),
+        "{why:?}"
+    );
+}
