@@ -7,7 +7,9 @@ use super::*;
 const ALONE: &str = "YEBISU_PRIORITY_TEST";
 
 fn niceness(command: &mut Command) -> Option<i32> {
-    let out = command.arg("-c").arg("nice; sh -c nice").output().ok()?;
+    // `nice` without a program says nothing on macOS.
+    let script = "ps -o nice= -p $$; sh -c 'ps -o nice= -p $$; true'";
+    let out = command.arg("-c").arg(script).output().ok()?;
     let text = String::from_utf8(out.stdout).ok()?;
     let mut lines = text.lines().map(|line| line.trim().parse().ok());
     let (first, second) = (lines.next()??, lines.next()??);
