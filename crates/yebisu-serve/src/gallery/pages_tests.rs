@@ -1,4 +1,4 @@
-use yebisu_scene_wire::GalleryKind;
+use yebisu_scene_wire::{GalleryKind, GalleryStep};
 
 use super::*;
 
@@ -55,4 +55,37 @@ fn an_approval_never_loses_its_statement() {
     };
     assert_eq!(told, statement);
     assert_eq!(needs.len(), 60);
+}
+
+/// Whoever reads a part of it cannot approve all of it.
+#[test]
+fn what_is_approved_is_shown_whole_or_not_at_all() {
+    let approval = |count: usize| {
+        let step = GalleryStep {
+            difference: "+ one line of it\n".repeat(900),
+            ..GalleryStep::default()
+        };
+        GalleryAnswer::Approval {
+            item: GalleryItem::default(),
+            statement: String::new(),
+            needs: vec!["x".repeat(3000); 60],
+            facts: Box::new(GalleryFacts {
+                steps: vec![step; count],
+                ..GalleryFacts::default()
+            }),
+        }
+    };
+    let GalleryAnswer::Approval { facts, .. } = fitting(1, approval(2)) else {
+        panic!("no approval");
+    };
+    assert!(
+        facts
+            .steps
+            .iter()
+            .all(|step| step.difference.lines().count() == 900)
+    );
+    let GalleryAnswer::Failed { text } = fitting(1, approval(6)) else {
+        panic!("it can be approved");
+    };
+    assert!(text.contains("cannot be approved"), "{text}");
 }

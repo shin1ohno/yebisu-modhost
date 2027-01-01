@@ -47,3 +47,40 @@ fn lines_are_added_to_what_is_there_now() -> Test {
     );
     Ok(())
 }
+
+fn of_parted(was: &Value, made: &Value, now: &Value) -> Result<Option<Value>, String> {
+    let text = parted(&was.to_string(), &made.to_string(), &now.to_string());
+    let text = text.as_deref().map(serde_json::from_str);
+    text.transpose().map_err(|error| error.to_string())
+}
+
+/// Only what the script changed goes, and of that only what is still as it made it.
+#[test]
+fn a_change_goes_alone() -> Test {
+    let was = json!({"model": "x", "color": "red", "old": 1, "list": ["a"]});
+    let made = json!({
+        "model": "y", "color": "blue", "list": ["a", "b"], "new": {"c": 1},
+    });
+    let now = json!({
+        "model": "y", "color": "green", "list": ["a", "b", "c"], "new": {"c": 1, "d": 2},
+        "mine": true,
+    });
+    let without = json!({
+        "model": "x", "color": "green", "old": 1, "list": ["a", "c"], "new": {"d": 2},
+        "mine": true,
+    });
+    assert_eq!(of_parted(&was, &made, &now)?, Some(without));
+    assert_eq!(of_parted(&was, &made, &made)?, Some(was));
+
+    let text = |was, made, now| parted(was, made, now);
+    assert_eq!(
+        text("a\n", "a\nb\n", "a\nb\nc\n"),
+        Some("a\nc\n".to_owned())
+    );
+    assert_eq!(text("a", "a\nb\n", "a\nb\nc\n"), Some("a\nc\n".to_owned()));
+    assert_eq!(text("a\n", "a\nb\n", "a\nc\n"), Some("a\nc\n".to_owned()));
+    // Somebody changed the lines that came, or the script wrote over some.
+    assert_eq!(text("a\n", "a\nb\nc\n", "a\nb\nd\n"), None);
+    assert_eq!(text("a\nb\n", "a\nx\n", "a\nx\nc\n"), None);
+    Ok(())
+}

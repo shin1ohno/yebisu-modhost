@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value};
 
-use super::journal::written;
+use super::journal::{parsed, written};
 
 /// What the file would be: `seen` is what the script got, `made` what it made of that,
 /// `now` what is there. Nothing if the change is in it already; an error if it can only
@@ -16,8 +16,7 @@ pub fn merged(seen: &str, made: &str, now: &str) -> Result<Option<String>, Strin
         return Ok(Some(made.to_owned()));
     }
     let whole = || made.to_owned();
-    let values = [seen, made, now].map(serde_json::from_str::<Map<String, Value>>);
-    if let [Ok(seen), Ok(changed), Ok(old)] = values {
+    if let [Ok(seen), Ok(changed), Ok(old)] = [seen, made, now].map(parsed) {
         let new = objects(&seen, &changed, &old);
         return match new == old {
             true => Ok(None),
@@ -39,6 +38,88 @@ pub fn merged(seen: &str, made: &str, now: &str) -> Result<Option<String>, Strin
         return Ok((!is_there).then(|| format!("{added}{now}")));
     }
     Err(whole())
+}
+
+/// The file without a change that turned `was` into `made`: what came goes, as far as it
+/// is still as it came. Nothing if somebody changed the same part since.
+pub fn parted(was: &str, made: &str, now: &str) -> Option<String> {
+    if let [Ok(was), Ok(changed), Ok(old)] = [was, made, now].map(parsed) {
+        let new = objects_without(&was, &changed, &old);
+        return match new == old {
+            true => Some(now.to_owned()),
+            false => written(&new, now).ok(),
+        };
+    }
+    let added = made.strip_prefix(was).or_else(|| made.strip_suffix(was))?;
+    let found = now.find(added).map(|at| (at, added.len()));
+    let found = found.or_else(|| {
+        let added = added.trim();
+        now.find(added).map(|at| (at, added.len()))
+    });
+    let Some((at, length)) = found.filter(|_| !added.trim().is_empty()) else {
+        // Somebody took it out already, or only a part of it.
+        let mut lines = added.lines().map(str::trim).filter(|line| !line.is_empty());
+        return (!lines.any(|line| now.contains(line))).then(|| now.to_owned());
+    };
+    let (above, below) = (&now[..at], &now[at + length..]);
+    let is_joined = !above.is_empty() && !above.ends_with('\n') && !below.is_empty();
+    let gap = if is_joined && !below.starts_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    Some(format!("{above}{gap}{below}"))
+}
+
+fn objects_without(
+    was: &Map<String, Value>,
+    made: &Map<String, Value>,
+    now: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut out = now.clone();
+    for (key, new) in made {
+        let before = was.get(key);
+        let Some(there) = now.get(key).filter(|_| before != Some(new)) else {
+            continue;
+        };
+        match value_without(before, new, there) {
+            Some(value) => drop(out.insert(key.clone(), value)),
+            None => drop(out.shift_remove(key)),
+        }
+    }
+    for (key, before) in was {
+        if !made.contains_key(key) && !now.contains_key(key) {
+            out.insert(key.clone(), before.clone());
+        }
+    }
+    out
+}
+
+/// Nothing if the value goes with the change.
+fn value_without(was: Option<&Value>, made: &Value, now: &Value) -> Option<Value> {
+    if now == made {
+        return was.cloned();
+    }
+    match (made, now) {
+        (Value::Object(made), Value::Object(now)) => {
+            let none = Map::new();
+            let old = was.and_then(Value::as_object).unwrap_or(&none);
+            let out = objects_without(old, made, now);
+            (was.is_some() || !out.is_empty()).then(|| out.into())
+        }
+        (Value::Array(made), Value::Array(now)) => {
+            let none = Vec::new();
+            let old = was.and_then(Value::as_array).unwrap_or(&none);
+            let is_ours = |one: &Value| made.contains(one) && !old.contains(one);
+            let gone = old.iter().filter(|one| !made.contains(one));
+            let gone = gone.filter(|one| !now.contains(one));
+            let kept = now.iter().filter(|one| !is_ours(one));
+            let out: Vec<Value> = kept.chain(gone).cloned().collect();
+            (was.is_some() || !out.is_empty()).then(|| out.into())
+        }
+        // Somebody wrote another one over it.
+        _ => Some(now.clone()),
+    }
 }
 
 fn objects(

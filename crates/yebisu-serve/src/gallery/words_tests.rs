@@ -30,6 +30,7 @@ fn look() -> Look {
         others: BTreeMap::new(),
         root: PathBuf::new(),
         setup: Default::default(),
+        steps: String::new(),
     }
 }
 
@@ -47,6 +48,7 @@ fn asked() -> Asked {
         changes: BTreeSet::new(),
         steps: Vec::new(),
         is_approved: false,
+        told: Vec::new(),
     }
 }
 

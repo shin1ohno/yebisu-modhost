@@ -3,9 +3,12 @@
 //! which can take long when an entry has to be built. So nothing an entry does can hold
 //! up the first two, and while one is built the others can be read and used.
 
+mod coming;
 mod difference;
 mod entry;
 mod journal;
+mod layers;
+mod made;
 mod merge;
 mod pages;
 mod pictures;
@@ -30,6 +33,8 @@ pub use runner::Runner;
 pub use setup::{Setups, python_folders};
 pub use work::Gallery;
 
+use coming::Ticket;
+
 use crate::{Result, client::Client};
 
 const QUEUE: usize = 64;
@@ -38,9 +43,11 @@ struct Job {
     client: Arc<Client>,
     id: u32,
     ask: GalleryAsk,
+    ticket: Ticket,
 }
 
 pub struct Desk {
+    gallery: Arc<Gallery>,
     lists: SyncSender<Job>,
     ends: SyncSender<Job>,
     looks: SyncSender<Job>,
@@ -64,6 +71,7 @@ impl Desk {
             looks: start("yebisu-details")?,
             shows: start("yebisu-open")?,
             work: start("yebisu-gallery")?,
+            gallery,
         })
     }
 
@@ -76,10 +84,17 @@ impl Desk {
             GalleryAsk::Open { .. } | GalleryAsk::Close { .. } => &self.shows,
             _ => &self.work,
         };
+        let ticket = match &ask {
+            GalleryAsk::Install { key } | GalleryAsk::Approve { key, .. } => {
+                self.gallery.coming.ask(key)
+            }
+            _ => Ticket::default(),
+        };
         let job = Job {
             client: client.clone(),
             id,
             ask,
+            ticket,
         };
         client.count_question(true);
         if queue.try_send(job).is_err() {
@@ -91,12 +106,18 @@ impl Desk {
 }
 
 fn work_off(gallery: &Gallery, jobs: &Receiver<Job>) {
-    while let Ok(Job { client, id, ask }) = jobs.recv() {
+    while let Ok(job) = jobs.recv() {
+        let Job {
+            client,
+            id,
+            ask,
+            ticket,
+        } = job;
         let say = |text: &str| {
             let text = text.to_owned();
             client.answer(id, GalleryAnswer::Progress { text });
         };
-        let answer = gallery.answer(ask, &say);
+        let answer = gallery.answer(ask, &ticket, &say);
         let answer = answer.unwrap_or_else(|error| failed(&error.to_string()));
         client.answer(id, pages::fitting(id, answer));
         client.count_question(false);

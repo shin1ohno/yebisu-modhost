@@ -7,6 +7,7 @@ const MOST_COMPARED: usize = 1500;
 
 /// Lines with `-` go, lines with `+` come, lines with a space stay.
 pub fn difference(old: &str, new: &str) -> String {
+    let is_same = old == new;
     let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let pairs = old.iter().zip(&new);
     let start = pairs.take_while(|(a, b)| a == b).count();
@@ -15,7 +16,10 @@ pub fn difference(old: &str, new: &str) -> String {
     let end = pairs.take_while(|(a, b)| a == b).count();
     let (gone, come) = (&old[start..old.len() - end], &new[start..new.len() - end]);
     if gone.is_empty() && come.is_empty() {
-        return String::new();
+        return match is_same {
+            true => String::new(),
+            false => " (only the ends of lines change)".to_owned(),
+        };
     }
     let mut out = Vec::new();
     let before = &old[start.saturating_sub(AROUND)..start];

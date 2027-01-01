@@ -51,8 +51,18 @@ fn the_home_folder_is_as_before_to_the_last_space() -> Test {
     let mut journal = Journal::open(&own)?;
     assert!(journal.link(&home.join(".local/bin/tool"), &own.join("tool"))?);
     assert!(!journal.link(&home.join("notes.txt"), &own.join("tool"))?);
-    assert!(journal.put(&home.join(".config/new/tool"), &own.join("tool"))?);
-    assert!(journal.put(&home.join("notes.txt"), &own.join("tool"))?);
+    assert!(journal.put(
+        &home.join(".config/new/tool"),
+        &own.join("tool"),
+        None,
+        None
+    )?);
+    assert!(journal.put(
+        &home.join("notes.txt"),
+        &own.join("tool"),
+        Some("mine"),
+        None
+    )?);
     let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "theirs"}]}]});
     let settings = home.join(".claude/settings.json");
     assert!(journal.settle(&settings, Kind::Hooks, &hooks)?);
@@ -95,7 +105,13 @@ fn what_others_changed_since_stays() -> Test {
     fs::write(home.join("file"), "mine")?;
     fs::write(home.join("settings.json"), OLD)?;
     let mut journal = Journal::open(&own)?;
-    journal.put(&home.join("file"), &own.join("new"))?;
+    let (file, new) = (home.join("file"), own.join("new"));
+    // Only over what the person saw.
+    for other in [None, Some("other")] {
+        assert!(journal.put(&file, &new, other, None).is_err());
+    }
+    assert_eq!(fs::read_to_string(&file)?, "mine");
+    assert!(journal.put(&file, &new, Some("mine"), None)?);
     let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "theirs"}]}]});
     journal.settle(&home.join("settings.json"), Kind::Hooks, &hooks)?;
 
@@ -127,5 +143,18 @@ fn settings_that_are_broken_are_left_alone() -> Test {
     let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "theirs"}]}]});
     assert!(journal.settle(&path, Kind::Hooks, &hooks).is_err());
     assert_eq!(fs::read_to_string(&path)?, "{ // mine\n}");
+    Ok(())
+}
+
+/// One of another version of this program.
+#[test]
+fn a_journal_that_cannot_be_read_is_put_aside() -> Test {
+    let root = tempfile::tempdir()?;
+    let own = root.path().join("own");
+    fs::create_dir_all(&own)?;
+    fs::write(own.join("journal.json"), "[{\"file\": [1, 2]}]")?;
+    assert!(Journal::open(&own).is_err());
+    let aside = Journal::put_aside(&own)?;
+    assert!(aside.exists() && Journal::open(&own)?.is_empty());
     Ok(())
 }

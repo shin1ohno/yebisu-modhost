@@ -58,6 +58,8 @@ pub struct Look {
     pub root: PathBuf,
     /// What it needs beside its files.
     pub setup: Setup,
+    /// Of the steps, and of everything that they run or copy.
+    pub steps: String,
 }
 
 /// What it tells beside the plan.
@@ -67,10 +69,24 @@ pub struct Findable {
     pub licence: String,
 }
 
-/// One hash for the files and the steps.
-fn shorter_hash(files: &str, steps: &str) -> String {
-    let hash = Sha256::digest(format!("{files} {steps}"));
+/// One hash for several texts that have no spaces.
+fn hash_of(parts: &[&str]) -> String {
+    let hash = Sha256::digest(parts.join(" "));
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A command can run any file of the repositories, and a copy takes one that is in no
+/// mod. So their commits are a part of these steps, whatever their text is.
+fn hash_of_steps(setup: &Setup, commit: &str, others: &BTreeMap<String, String>) -> String {
+    let mut steps = setup.steps.iter();
+    let hash = setup.hash();
+    if steps.all(|step| matches!(step.work, Work::Setting(_))) {
+        return hash;
+    }
+    let others = others.iter().flat_map(|(name, commit)| [name, commit]);
+    let all = [hash.as_str(), commit].into_iter();
+    let all: Vec<&str> = all.chain(others.map(String::as_str)).collect();
+    hash_of(&all)
 }
 
 fn address(variable: &str, usual: &str) -> String {
@@ -217,8 +233,9 @@ impl Reader {
         others.retain(|name, _| used.contains(name));
         let setup = within(FIND_TIME, || setup::find(&plan, &root, &entry.repository))?;
         let mut hash = content_hash(&plan)?;
+        let steps = hash_of_steps(&setup, &entry.commit, &others);
         if !setup.steps.is_empty() {
-            hash = shorter_hash(&hash, &setup.hash());
+            hash = hash_of(&[&hash, &steps]);
         }
         Ok(Look {
             entry,
@@ -227,6 +244,7 @@ impl Reader {
             others,
             root,
             setup,
+            steps,
         })
     }
 

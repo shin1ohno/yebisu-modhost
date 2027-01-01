@@ -20,7 +20,12 @@ pub fn fitting(id: u32, answer: GalleryAnswer) -> GalleryAnswer {
             return answer;
         }
     }
-    failed("The answer is too large.")
+    failed(match answer {
+        GalleryAnswer::Approval { .. } => {
+            "What it would do is too long to be shown, so it cannot be approved."
+        }
+        _ => "The answer is too large.",
+    })
 }
 
 fn item(item: &mut GalleryItem, most: usize) {
@@ -35,7 +40,7 @@ fn rows(rows: &mut [String], most: usize) {
     }
 }
 
-fn facts(facts: &mut GalleryFacts, most: usize) {
+fn facts(facts: &mut GalleryFacts, most: usize, is_card: bool) {
     for all in [
         &mut facts.runs,
         &mut facts.hosts,
@@ -47,15 +52,14 @@ fn facts(facts: &mut GalleryFacts, most: usize) {
         rows(all, most);
     }
     for step in &mut facts.steps {
-        for text in [
-            &mut step.title,
-            &mut step.why,
-            &mut step.outcome,
-            &mut step.difference,
-        ] {
+        for text in [&mut step.title, &mut step.why, &mut step.outcome] {
             *text = shorten(text, most);
         }
-        // What is not shown whole cannot be approved, so a command stays as it is.
+        // What is not shown whole cannot be approved, so a command stays as it is, and
+        // where the person is asked a difference too.
+        if !is_card {
+            step.difference = shorten(&step.difference, most);
+        }
     }
     // A command that is cut must not look whole: it ends with an ellipsis.
     for tool in &mut facts.tools {
@@ -75,7 +79,7 @@ fn shortened(mut answer: GalleryAnswer, most: usize) -> GalleryAnswer {
             item(one, most);
             *text = shorten(text, most);
             rows(needs, most);
-            facts(all, most);
+            facts(all, most, false);
         }
         GalleryAnswer::Approval {
             item: one,
@@ -85,7 +89,7 @@ fn shortened(mut answer: GalleryAnswer, most: usize) -> GalleryAnswer {
         } => {
             item(one, most);
             rows(needs, most);
-            facts(all, most);
+            facts(all, most, true);
         }
         GalleryAnswer::Done {
             item: one,

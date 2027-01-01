@@ -64,12 +64,15 @@ client is told. One that answers nothing for 75 s is ended. It is ended with Her
 With the window end the programs its mods started. On Linux a small program between the
 two (`keep-window`, `src/keeper.rs`) is where everything that detaches itself lands, so
 all of it is found, whatever it does to its group, its session and its environment.
+It is asked to end, held still and then forced, so nothing starts itself anew.
 Elsewhere they are found as descendants, which are looked at every 15 s, and by a mark in
 their environment; one that got rid of both stays. A program that a mod lets cron, systemd
 or launchd start stays on every system.
 Herdr's core, its terminals and everything started in a terminal stay, because they
 belong to the person and are shown on the desktop too. So a terminal that a mod opened
-stays as well.
+stays as well. Where the core is below the window, without a user manager of systemd, a
+program that left its terminal is known by the name of that in its environment; one that
+forbids reading it stays, unless it was seen below the window.
 
 ## The gallery
 
@@ -77,8 +80,8 @@ The rules are those of docs/remote-scene.md, "The gallery". `yebisu-gallery` rea
 plans and installs; this crate decides when.
 
 - **Nothing runs before its approval.** An approval is the hash of every file that would be
-  installed, parts of other repositories included. It is computed anew before every
-  installation. The app home never holds files of an entry
+  installed, parts of other repositories included, and of the commits of these repositories
+  where a step runs or copies something. It is computed anew before every installation. The app home never holds files of an entry
   that is not approved, is stopped or was removed: `serve` checks that before it starts
   the window, so a crash between two writes changes nothing.
 - **Approved code has the full power of the person.** There is no sandbox. The statement
@@ -104,16 +107,20 @@ Some entries need more than their files. `yebisu-gallery` finds the steps, the a
 
 - Each entry has a folder in `setups`: `work` with a copy of its repository, `home`, which
   is the `HOME` of its commands, `log.txt`, `done.json`, `journal.json` and `backup`.
-- A command runs as the person, without a terminal, with a time limit and never as an
-  administrator: `sudo` and the like are stand-ins that refuse. `stop` and `remove` end it.
+- A command runs as the person, without a terminal and with a time limit. On Linux
+  `keep-step` lets no program below it get more rights, and ends all of them with it. On
+  macOS `sudo` and the like are only stand-ins that refuse. `stop` and `remove` end it, and
+  call off an entry that is not installed yet (`gallery/coming.rs`).
 - A step that failed is told and the entry comes in without it. `install` tries the failed
   ones again, never those that worked.
-- What the commands made for the user stays in `home`. Mods get what belongs into their
+- What the commands made for the user stays in `home`, and `gallery/made.rs` looks for it.
+  Mods get what belongs into their
   folders, `programs` gets links to programs, and only what the mods look for in the real
   home folder is linked or written there.
 - A file of the person that would change is shown as a difference, and is changed only
   after an approval of that difference. It is kept in `backup`, and comes back with `stop`
   and `remove` as it was; what somebody else changed in it meanwhile is kept and told.
+  Each entry is a layer on the file (`gallery/layers.rs`), so that one can go alone.
 
 It is no isolation. A command has the person's full rights and can write anywhere by an
 absolute path; `HOME` only leads well-behaved ones aside.

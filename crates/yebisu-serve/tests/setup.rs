@@ -237,6 +237,8 @@ fn steps_are_shown_done_once_and_taken_back() -> Test {
     assert!(approve(&mut client, &key, &more).is_err());
     let more = approval(&mut client, &key)?;
     approve(&mut client, &key, &more)?;
+    // It came in again, so the window ended, and with it the link.
+    let mut client = host.attach()?;
     let all_in = || -> Test<bool> {
         let notes = fs::read_to_string(home.join(".claude/CLAUDE.md"))?;
         Ok(settings()?.contains("\"y\"")

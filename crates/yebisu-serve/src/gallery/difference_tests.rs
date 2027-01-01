@@ -8,6 +8,8 @@ fn only_what_changes_is_shown() {
     assert_eq!(difference(old, new), " b\n c\n-d\n+D\n e\n+E\n f\n g");
     assert_eq!(difference("", "x\ny"), "+x\n+y");
     assert_eq!(difference("x\ny", "x"), " x\n-y");
+    // Never as if nothing changed.
+    assert!(difference("x\r\n", "x\n").contains("ends of lines"));
 }
 
 #[test]

@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 
 use yebisu_gallery::{install::Opener, shorten, tools::Tool};
-use yebisu_scene_wire::{GalleryFacts, GalleryStep, GalleryTool, limits::MAX_GALLERY_ROWS};
+use yebisu_scene_wire::{
+    GalleryFacts, GalleryStep, GalleryStepState, GalleryTool, limits::MAX_GALLERY_ROWS,
+};
 
 use super::entry::{Findable, Look};
 
@@ -22,11 +24,15 @@ pub fn statement(look: &Look) -> String {
     } else {
         format!(", and that of {}", names(&others))
     };
+    let loads = match look.setup.has_commands() {
+        true => " What its commands load from the network is not part of that.",
+        false => "",
+    };
     format!(
         "If you approve, the code of {who}{also} runs on this host as you, with everything you \
          can do here: it can read, change and delete your files, start programs, use your logins \
          and keys, and send data anywhere. There is no sandbox, and nobody checked it. The \
-         approval counts for exactly these files; if the author changes them, you are asked again."
+         approval counts for exactly these files; if the author changes them, you are asked again.{loads}"
     )
 }
 
@@ -102,6 +108,9 @@ pub fn needs(look: &Look, found: &Findable, steps: &[GalleryStep]) -> Vec<String
 }
 
 fn step(step: &GalleryStep) -> String {
+    if step.command.is_empty() && step.state == GalleryStepState::Failed {
+        return format!("Would put something at {}. {}", step.file, step.outcome);
+    }
     if step.command.is_empty() {
         let how = if step.difference.is_empty() {
             "Makes"
@@ -129,7 +138,11 @@ fn missing(tool: &Tool) -> String {
 }
 
 fn rows(all: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut all: Vec<String> = all.into_iter().map(|row| shorten(&row, 400)).collect();
+    most_notes(all.into_iter().map(|row| shorten(&row, 400)).collect())
+}
+
+/// What is left out is told.
+pub fn most_notes(mut all: Vec<String>) -> Vec<String> {
     let more = all.len().saturating_sub(MOST_ROWS);
     if more > 0 {
         all.truncate(MOST_ROWS - 1);
@@ -145,11 +158,14 @@ pub struct Asked {
     pub changes: BTreeSet<String>,
     pub steps: Vec<GalleryStep>,
     pub is_approved: bool,
+    /// What it has in the person's home folder.
+    pub told: Vec<String>,
 }
 
 pub fn facts(look: &Look, found: Findable, asked: Asked, picture: String) -> GalleryFacts {
     let entry = &look.entry;
-    let mut notes = look.plan.notes.clone();
+    let mut notes = asked.told;
+    notes.extend(look.plan.notes.iter().cloned());
     let guesses = look.plan.guesses.iter();
     notes.extend(guesses.map(|guess| {
         let (name, repository, why) = (&guess.name, &guess.repository, &guess.why);

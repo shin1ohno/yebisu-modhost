@@ -9,7 +9,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -20,31 +19,31 @@ use sha2::{Digest, Sha256};
 use yebisu_gallery::{
     copy_all,
     install::{Made, Record},
-    is_same,
     place::slug,
     read_json, remove,
     setup::{Place, Setting, Step, Work, settings},
     shorten,
     tools::Programs,
-    write_json,
+    visible, write_json,
 };
 use yebisu_scene_wire::{GalleryStep, GalleryStepState};
 
 use super::{
     difference::difference,
     entry::Look,
-    journal::{Journal, settled, there},
+    journal::{Journal, settled, text_there, there},
+    made::{APP, Left, Search, is_same_file, is_shared, leads_to_entry, names_local_bin},
     merge::merged,
     runner::{Job, Runner},
 };
 use crate::{Result, places::Places};
 
-/// Herdr's folder in an entry's own home folder. Scripts that do not ask take this one.
-const APP: &str = ".config/herdr-app";
+/// The longest difference on a card. What is not shown whole is not done.
+const MOST_SHOWN: usize = 16_000;
 
 /// Files of the person that a script may add to. It gets copies. What it writes over
 /// any other file it never saw, so the person's stays.
-const SEEDS: [&str; 12] = [
+pub const SEEDS: [&str; 12] = [
     ".claude/CLAUDE.md",
     ".claude/settings.json",
     ".claude/settings.local.json",
@@ -69,58 +68,24 @@ const AGENTS: [&str; 8] = [
     ".local",
     ".pi",
 ];
-/// What steps leave in a home folder that is no part of what they install for the user,
-/// or is found in another way.
-const NO_RESULT: [&str; 26] = [
-    ".bash_history",
-    ".bun",
-    ".cache",
-    ".cargo",
-    ".config/configstore",
-    ".config/go",
-    ".config/herdr-app",
-    ".deno",
-    ".local/bin",
-    ".local/include",
-    ".local/lib",
-    ".local/lib64",
-    ".local/share/bun",
-    ".local/share/man",
-    ".local/share/pnpm",
-    ".local/share/uv",
-    ".local/state",
-    ".node-gyp",
-    ".npm",
-    ".npmrc",
-    ".pki",
-    ".pnpm-store",
-    ".rustup",
-    "gems",
-    "go",
-    "python",
-];
-/// Downloads that only the steps needed.
-const DOWNLOADS: [&str; 10] = [
-    ".bun/install/cache",
-    ".cache",
-    ".cargo/git",
-    ".cargo/registry",
-    ".local/share/uv/cache",
-    ".node-gyp",
-    ".npm",
-    ".pnpm-store",
-    "go/pkg",
-    ".rustup/tmp",
-];
-/// Where programs land.
-const BINS: [&str; 7] = [
-    ".local/bin",
-    ".cargo/bin",
-    ".bun/bin",
-    ".deno/bin",
-    "go/bin",
-    "python/bin",
-    ".local/share/bun/bin",
+/// Files of a home folder that a shell or the session runs by itself.
+const AT_LOGIN: [&str; 16] = [
+    ".bash_login",
+    ".bash_profile",
+    ".bashrc",
+    ".config/autostart",
+    ".config/environment.d",
+    ".config/fish",
+    ".config/systemd",
+    ".profile",
+    ".xprofile",
+    ".xsession",
+    ".xsessionrc",
+    ".zlogin",
+    ".zprofile",
+    ".zshenv",
+    ".zshrc",
+    "Library/LaunchAgents",
 ];
 
 /// What came of a step.
@@ -131,15 +96,6 @@ pub struct Outcome {
     pub text: String,
 }
 
-/// A file or folder that the steps left in their home folder.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Left {
-    /// Its path in a home folder.
-    path: String,
-    /// The person has such a file, which would change.
-    is_change: bool,
-}
-
 /// A file of the person as it is and as a script wants it.
 struct Changed {
     id: String,
@@ -147,11 +103,21 @@ struct Changed {
     new: String,
 }
 
+/// What a step that runs nothing comes to.
+enum Offer {
+    /// Something comes where nothing was, or is there already.
+    Comes,
+    /// A file of the person changes. The text in the middle names the change.
+    Changes(PathBuf, String, String),
+    /// Something is there, or would be, that cannot be shown whole. So it is not done.
+    Stays(String),
+}
+
 /// What the steps of one version of an entry came to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Done {
-    /// The hash of the steps.
+    /// The hash of the steps and of what they take.
     steps: String,
     outcomes: Vec<Outcome>,
     /// Whether what they made was looked at to the end.
@@ -160,6 +126,8 @@ pub struct Done {
     /// Programs by their name.
     programs: BTreeMap<String, PathBuf>,
     left: Vec<Left>,
+    /// They left more in their home folder than that.
+    is_more: bool,
 }
 
 /// A change to a file of the person that waits for a yes.
@@ -202,9 +170,14 @@ pub fn hash_with(content: &str, changes: &[&Pending]) -> String {
     hash_of(&all)
 }
 
-fn text_of(path: &Path) -> Option<String> {
-    let bytes = there(path).ok()??;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+/// The change of one file by another, if that can be shown.
+fn replaced(from: &Path, to: &Path) -> std::result::Result<Option<(String, String)>, String> {
+    if to.symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    let old = text_there(to).map_err(|why| format!("What is there {why}"))?;
+    let new = text_there(from).map_err(|why| format!("The entry's file {why}"))?;
+    Ok(old.zip(new))
 }
 
 impl Setups {
@@ -229,7 +202,7 @@ impl Setups {
     /// What the steps of this very version made. Nothing if they did not run.
     pub fn made(&self, key: &str, look: &Look) -> Made {
         let done = self.done(key);
-        if done.steps == look.setup.hash() {
+        if done.steps == look.steps {
             done.made
         } else {
             Made::new()
@@ -269,12 +242,12 @@ impl Setups {
     pub fn pending(&self, key: &str, look: &Look) -> Result<Vec<Pending>> {
         let folder = self.folder(key);
         let mut out = Vec::new();
-        let is_applied = !Journal::open(&folder)?.is_empty();
+        let is_applied = Journal::open(&folder).map_or(true, |journal| !journal.is_empty());
         for (at, step) in look.setup.steps.iter().enumerate() {
             if is_applied {
                 break;
             }
-            let Some((path, id, difference)) = self.change(&folder, look, &step.work) else {
+            let Offer::Changes(path, id, difference) = self.offer(&folder, look, &step.work) else {
                 continue;
             };
             out.push(Pending {
@@ -285,11 +258,11 @@ impl Setups {
             });
         }
         let done = self.done(key);
-        if done.steps != look.setup.hash() {
+        if done.steps != look.steps {
             return Ok(out);
         }
         for left in done.left.iter().filter(|left| left.is_change) {
-            if let Some(change) = self.changed(&folder, &left.path) {
+            if let Ok(Some(change)) = self.changed(&folder, &left.path) {
                 out.push(Pending {
                     id: change.id,
                     step: None,
@@ -301,82 +274,133 @@ impl Setups {
         Ok(out)
     }
 
-    /// What a script's change of its copy means for the file as it is now.
-    fn changed(&self, folder: &Path, path: &str) -> Option<Changed> {
-        let seen = text_of(&folder.join("seen").join(path))?;
-        let made = text_of(&folder.join("home").join(path))?;
-        let old = text_of(&self.places.home.join(path))?;
+    /// What a script's change of its copy means for the file as it is now. Nothing if it
+    /// has that already; why, if it cannot be shown.
+    fn changed(&self, folder: &Path, path: &str) -> std::result::Result<Option<Changed>, String> {
+        let text = |path: &Path| {
+            let text = text_there(path).map_err(|why| format!("{} {why}", path.display()))?;
+            text.ok_or_else(|| format!("{} is not there", path.display()))
+        };
+        let seen = text(&folder.join("seen").join(path))?;
+        let made = text(&folder.join("home").join(path))?;
+        let old = text(&self.places.home.join(path))?;
         let id = |more: &str| {
             let parts = ["left", path, &seen, &made, more];
             hash_of(&parts.map(str::as_bytes))
         };
-        Some(match merged(&seen, &made, &old) {
-            Ok(new) => Changed {
-                id: id(""),
-                new: new?,
-                old,
-            },
+        let (new, id) = match merged(&seen, &made, &old) {
+            Ok(None) => return Ok(None),
+            Ok(Some(new)) => (new, id("")),
             // All of it goes, so what goes is part of the approval.
-            Err(new) => Changed {
-                id: id(&old),
-                new,
-                old,
-            },
-        })
+            Err(new) => (new, id(&old)),
+        };
+        if difference(&old, &new).len() > MOST_SHOWN {
+            return Err("the difference is too long to be shown".to_owned());
+        }
+        Ok(Some(Changed { id, old, new }))
     }
 
-    /// How a step would change a file that is there.
-    fn change(&self, folder: &Path, look: &Look, work: &Work) -> Option<(PathBuf, String, String)> {
-        match work {
-            Work::Run { .. } => None,
+    /// What a step would do to what is there.
+    fn offer(&self, folder: &Path, look: &Look, work: &Work) -> Offer {
+        let (change, id, shown) = match work {
+            Work::Run { .. } => return Offer::Comes,
             Work::Copy { from, to } => {
-                let (from, path) = (self.source(look, from)?, self.target(to)?);
-                let (new, old) = (text_of(&from)?, text_of(&path)?);
+                let Some((from, path)) = self.source(look, from).zip(self.target(to)) else {
+                    return Offer::Comes;
+                };
+                if from.is_dir() || is_same_file(&from, &path) {
+                    return Offer::Comes;
+                }
+                let (old, new) = match replaced(&from, &path) {
+                    Ok(Some(both)) => both,
+                    Ok(None) => return Offer::Comes,
+                    Err(why) => return Offer::Stays(why),
+                };
                 // All of it goes, so what goes is part of the approval.
                 let name = path.as_os_str().as_encoded_bytes();
                 let id = hash_of(&[b"copy", name, old.as_bytes(), new.as_bytes()]);
-                (new != old).then(|| (path, id, difference(&old, &new)))
+                (Some(path), id, difference(&old, &new))
             }
             Work::Setting(setting) => {
                 let path = self.places.home.join(setting.agent.file());
                 let value = self.filled(setting, &str::to_owned);
-                let both = folder.join("both-status-lines.sh");
-                let settled = settled(&path, setting.kind, &value, &both).ok()??;
-                settled.old.as_ref()?;
-                let id = serde_json::to_string(setting).ok()?;
-                Some((path, hash_of(&[id.as_bytes()]), settled.difference()))
+                let settled = match settled(folder, &path, setting.kind, &value) {
+                    Ok(Some(settled)) => settled,
+                    Ok(None) => return Offer::Comes,
+                    Err(error) => return Offer::Stays(format!("The settings: {error}")),
+                };
+                let old = settled.old.as_deref();
+                let mut shown = difference(old.unwrap_or_default(), &settled.new);
+                // The entry's command stands in there, and not in the settings.
+                if let Some(script) = settled.script() {
+                    let name = settled.script_file(folder);
+                    shown += &format!("\n {} is new:\n{}", name.display(), difference("", script));
+                }
+                let id = serde_json::to_string(setting).unwrap_or_default();
+                let change = old.is_some().then_some(path);
+                (change, hash_of(&[id.as_bytes()]), shown)
             }
+        };
+        match change {
+            _ if shown.len() > MOST_SHOWN => {
+                Offer::Stays("The difference is too long to be shown".to_owned())
+            }
+            Some(path) => Offer::Changes(path, id, shown),
+            None => Offer::Comes,
         }
     }
 
     /// The steps for the person, with their state.
     pub fn shown(&self, key: &str, look: &Look, pending: &[Pending]) -> Vec<GalleryStep> {
         let done = self.done(key);
-        let is_done = done.steps == look.setup.hash() && !look.setup.steps.is_empty();
-        let applied = Journal::open(&self.folder(key)).is_ok_and(|journal| !journal.is_empty());
+        let is_done = done.steps == look.steps && !look.setup.steps.is_empty();
+        let folder = self.folder(key);
+        let journal = Journal::open(&folder).ok();
+        let applied = journal.as_ref().is_some_and(|journal| !journal.is_empty());
+        let has_put = |path: &Path| {
+            let mut journal = journal.iter().flat_map(Journal::puts);
+            journal.any(|put| put == path)
+        };
         let steps = look.setup.steps.iter().enumerate().map(|(at, step)| {
             let outcome = done.outcomes.get(at).filter(|_| is_done);
             let waits = pending.iter().find(|one| one.step == Some(at));
             let mut shown = GalleryStep {
                 title: shorten(&step.title, 300),
                 why: shorten(&step.why, 400),
-                difference: waits.map(|one| one.difference.clone()).unwrap_or_default(),
+                difference: visible(waits.map_or("", |one| &one.difference)),
                 ..GalleryStep::default()
             };
             match &step.work {
                 Work::Run { script, folder, .. } => {
-                    shown.command.clone_from(script);
-                    shown.folder = folder.shown();
+                    shown.command = visible(script);
+                    shown.folder = visible(&folder.shown());
                 }
-                Work::Copy { to, .. } => shown.file = to.shown(),
+                Work::Copy { to, .. } => shown.file = visible(&to.shown()),
                 Work::Setting(setting) => {
                     shown.file = format!("~/{}", setting.agent.file());
                     if waits.is_none() {
                         let value = self.filled(setting, &str::to_owned);
                         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-                        shown.difference = difference("", &text);
+                        shown.difference = visible(&difference("", &text));
                     }
                 }
+            }
+            let (from, target) = match &step.work {
+                Work::Copy { from, to } => (self.source(look, from), self.target(to)),
+                _ => (None, None),
+            };
+            let is_in = target.as_ref().is_some_and(|path| has_put(path));
+            let is_folder = from.is_some_and(|from| from.is_dir());
+            if is_folder && !is_in && target.is_some_and(|path| path.is_dir()) {
+                shown.why += " What is there by the same names stays as it is.";
+            }
+            if let Offer::Stays(why) = self.offer(&folder, look, &step.work)
+                && !is_in
+            {
+                shown.difference = String::new();
+                shown.state = GalleryStepState::Failed;
+                shown.outcome = visible(&format!("{why}, so it stays as it is."));
+                return shown;
             }
             shown.state = match (&step.work, outcome) {
                 (Work::Run { .. }, Some(outcome)) if outcome.is_ok => GalleryStepState::Done,
@@ -396,7 +420,7 @@ impl Setups {
                 Ok(path) => format!("~/{}", path.display()),
                 Err(_) => one.path.display().to_string(),
             },
-            difference: one.difference.clone(),
+            difference: visible(&one.difference),
             state: GalleryStepState::Asks,
             ..GalleryStep::default()
         }));
@@ -407,16 +431,16 @@ impl Setups {
     /// same version. None of them keeps the entry from opening.
     pub fn run(&self, key: &str, look: &Look, say: &dyn Fn(&str)) -> Result<()> {
         let folder = self.folder(key);
-        let hash = look.setup.hash();
+        let hash = &look.steps;
         let mut done = self.done(key);
-        let is_same = done.steps == hash;
+        let is_same = done.steps == *hash;
         let is_whole = done.is_gathered && done.outcomes.iter().all(|outcome| outcome.is_ok);
         if !look.setup.has_commands() || is_same && is_whole {
             return Ok(());
         }
         if !is_same {
             done = Done {
-                steps: hash,
+                steps: hash.clone(),
                 ..Done::default()
             };
             self.clear(&folder)?;
@@ -444,9 +468,17 @@ impl Setups {
         let file = folder.join("done.json");
         write_json(&file, &done)?;
         say("Looking at what the steps made");
-        self.collect(&folder, look, &mut done)?;
+        let found = Search::new(&folder, look, &self.places.home, &self.runner).find()?;
+        (done.made, done.programs) = (found.made, found.programs);
+        (done.left, done.is_more) = (found.left, found.is_more);
         done.is_gathered = true;
         Ok(write_json(&file, &done)?)
+    }
+
+    /// Whether nothing is left to be run for this version.
+    pub fn is_finished(&self, key: &str, look: &Look) -> bool {
+        let done = self.done(key);
+        !look.setup.has_commands() || done.steps == look.steps && done.is_gathered
     }
 
     fn step(&self, folder: &Path, look: &Look, step: &Step, say: &dyn Fn(&str)) -> Result<Outcome> {
@@ -569,78 +601,6 @@ impl Setups {
         Ok(fs::create_dir_all(folder)?)
     }
 
-    /// Finds what the steps made.
-    fn collect(&self, folder: &Path, look: &Look, done: &mut Done) -> Result<()> {
-        let home = folder.join("home");
-        for name in DOWNLOADS {
-            remove(&home.join(name))?;
-        }
-        done.made = Made::new();
-        for (name, of) in &look.plan.mods {
-            let made = home.join(APP).join("mods").join(name);
-            let mut files = BTreeMap::new();
-            new_in(&made, &of.folder, "", &mut files)?;
-            for lost in &of.lacks {
-                if !files.contains_key(lost)
-                    && let Some(path) = find_made(folder, look, name, lost)
-                {
-                    files.insert(lost.clone(), path);
-                }
-            }
-            if !files.is_empty() {
-                done.made.insert(name.clone(), files);
-            }
-        }
-        done.programs = BTreeMap::new();
-        for bin in BINS {
-            for (name, path) in programs_in(&home.join(bin)) {
-                done.programs.entry(name).or_insert(path);
-            }
-        }
-        for (name, path) in &done.programs {
-            beside_mods(look, name, path, &mut done.made)?;
-        }
-        done.left = Vec::new();
-        self.find_left(&home, "", &mut done.left)?;
-        done.left.sort_by(|one, other| one.path.cmp(&other.path));
-        Ok(())
-    }
-
-    /// New files and folders, and copies of the person's files that changed.
-    fn find_left(&self, home: &Path, below: &str, out: &mut Vec<Left>) -> Result<()> {
-        for entry in fs::read_dir(home.join(below))? {
-            let entry = entry?;
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            let path = match below {
-                "" => name,
-                below => format!("{below}/{name}"),
-            };
-            if NO_RESULT.contains(&path.as_str()) || out.len() >= 200 {
-                continue;
-            }
-            let real = self.places.home.join(&path);
-            let is_folder = entry.file_type()?.is_dir();
-            if real.symlink_metadata().is_err() {
-                if !is_folder || has_file(&entry.path()) {
-                    out.push(Left {
-                        path,
-                        is_change: false,
-                    });
-                }
-            } else if is_folder {
-                self.find_left(home, &path, out)?;
-            } else if real.is_file() && !is_same(&entry.path(), &real).unwrap_or(true) {
-                out.push(Left {
-                    is_change: SEEDS.contains(&path.as_str()),
-                    path,
-                });
-            }
-        }
-        Ok(())
-    }
-
     /// Puts the entry's files into the person's folders, as far as they were approved.
     /// `record` has the names its mods got. Returns what the person should know.
     pub fn apply(
@@ -656,7 +616,6 @@ impl Setups {
         }
         fs::create_dir_all(&folder)?;
         let pending = self.pending(key, look)?;
-        let is_allowed = |id: Option<&Pending>| id.is_none_or(|one| allowed.contains(&one.id));
         let mut journal = Journal::open(&folder)?;
         let mut notes = Vec::new();
         let names = |name: &str| {
@@ -665,21 +624,30 @@ impl Setups {
         };
         for (at, step) in look.setup.steps.iter().enumerate() {
             let waits = pending.iter().find(|one| one.step == Some(at));
-            if !is_allowed(waits) {
+            if waits.is_some_and(|one| !allowed.contains(&one.id)) {
+                continue;
+            }
+            if let Offer::Stays(why) = self.offer(&folder, look, &step.work) {
+                let file = match &step.work {
+                    Work::Copy { to, .. } => to.shown(),
+                    _ => step.title.clone(),
+                };
+                notes.push(format!("{file}: {why}, so it stays as it is."));
                 continue;
             }
             let put = match &step.work {
                 Work::Run { .. } => continue,
                 Work::Copy { from, to } => {
                     let from = self.source(look, from);
-                    let Some((from, to)) = from.zip(self.target(to)) else {
+                    let Some((from, path)) = from.zip(self.target(to)) else {
                         continue;
                     };
-                    self.copy(&mut journal, &folder, &from, &to)
+                    self.copy(&mut journal, &from, to, &path, &mut notes)
                 }
                 Work::Setting(setting) => {
                     let path = self.places.home.join(setting.agent.file());
-                    journal.settle(&path, setting.kind, &self.filled(setting, &names))
+                    let value = self.filled(setting, &names);
+                    journal.settle(&path, setting.kind, &value).map(drop)
                 }
             };
             if let Err(error) = put {
@@ -687,7 +655,7 @@ impl Setups {
             }
         }
         let done = self.done(key);
-        if done.steps == look.setup.hash() {
+        if done.steps == look.steps {
             notes.extend(self.put_made(&mut journal, &folder, look, &done, allowed)?);
             let failed = look.setup.steps.iter().zip(&done.outcomes);
             let failed = failed.filter(|(_, outcome)| !outcome.is_ok);
@@ -704,16 +672,62 @@ impl Setups {
         Ok(notes)
     }
 
-    fn copy(&self, journal: &mut Journal, folder: &Path, from: &Path, to: &Path) -> Result<bool> {
+    fn copy(
+        &self,
+        journal: &mut Journal,
+        from: &Path,
+        place: &Place,
+        to: &Path,
+        notes: &mut Vec<String>,
+    ) -> Result<()> {
         if !from.is_dir() {
-            return journal.put(to, from);
+            if to.symlink_metadata().is_err() {
+                return journal.put(to, from, None, None).map(drop);
+            }
+            // As it was offered: another text there by now is refused.
+            return match replaced(from, to) {
+                Ok(Some((old, _))) => journal.put(to, from, Some(&old), None).map(drop),
+                _ => Ok(()),
+            };
         }
         // A folder is kept in the entry's own one.
-        let name = to.file_name().unwrap_or_default();
-        let own = folder.join("files").join(name);
+        let below = match place {
+            Place::Home(path) | Place::App(path) => path.trim_end_matches('/'),
+            _ => return Ok(()),
+        };
+        let own = journal.folder().join("files").join(below);
         remove(&own)?;
         copy_all(from, &own)?;
-        journal.link(to, &own)
+        self.spread(journal, &own, to, below, notes)
+    }
+
+    /// Links a folder of the entry, or what is in it where others put things too.
+    fn spread(
+        &self,
+        journal: &mut Journal,
+        own: &Path,
+        to: &Path,
+        below: &str,
+        notes: &mut Vec<String>,
+    ) -> Result<()> {
+        let is_new = to.symlink_metadata().is_err();
+        let is_open = match is_new {
+            true => is_shared(below),
+            false => to.is_dir() && !leads_to_entry(to, &self.places.setups()),
+        };
+        if !is_open || own.is_symlink() || !own.is_dir() {
+            return link(journal, to, own, notes);
+        }
+        let mut names: Vec<_> = fs::read_dir(own)?
+            .flatten()
+            .map(|one| one.file_name())
+            .collect();
+        names.sort();
+        for name in names {
+            let below = format!("{below}/{}", name.to_string_lossy());
+            self.spread(journal, &own.join(&name), &to.join(&name), &below, notes)?;
+        }
+        Ok(())
     }
 
     fn put_made(
@@ -727,9 +741,15 @@ impl Setups {
         let mut notes = Vec::new();
         let names_local = names_local_bin(look);
         for (name, path) in &done.programs {
-            journal.link(&self.places.programs().join(name), path)?;
+            link(
+                journal,
+                &self.places.programs().join(name),
+                path,
+                &mut notes,
+            )?;
             if names_local {
-                journal.link(&self.places.home.join(".local/bin").join(name), path)?;
+                let to = self.places.home.join(".local/bin").join(name);
+                link(journal, &to, path, &mut notes)?;
             }
         }
         for left in &done.left {
@@ -737,22 +757,97 @@ impl Setups {
                 folder.join("home").join(&left.path),
                 self.places.home.join(&left.path),
             );
-            if left.is_change {
-                let change = self.changed(folder, &left.path);
-                if let Some(change) = change.filter(|one| allowed.contains(&one.id)) {
-                    let new = folder.join("new").join(&left.path);
-                    yebisu_gallery::write(&new, change.new.as_bytes())?;
-                    journal.put(&to, &new)?;
+            if !left.is_change {
+                // The person and the agent write to these, so no link leads away.
+                let text = text_there(&from).ok().flatten();
+                match text.filter(|_| SEEDS.contains(&left.path.as_str())) {
+                    Some(text) if to.symlink_metadata().is_err() => {
+                        journal.put(&to, &from, None, Some(["", &text]))?;
+                    }
+                    _ => link(journal, &to, &from, &mut notes)?,
                 }
-            } else if !journal.link(&to, &from)? && !fs::read_link(&to).is_ok_and(|to| to == from) {
-                notes.push(format!(
-                    "{} was there already and stays as it is. The one that a script made is {}.",
-                    to.display(),
-                    from.display()
-                ));
+                continue;
             }
+            let change = match self.changed(folder, &left.path) {
+                Ok(change) => change,
+                Err(why) => {
+                    let to = to.display();
+                    notes.push(format!(
+                        "{to} stays as it is, whatever a script made of it: {why}."
+                    ));
+                    continue;
+                }
+            };
+            let text = |of: &str| text_there(&folder.join(of).join(&left.path));
+            let (seen, made, now) = (text("seen")?, text("home")?, text_there(&to)?);
+            let (old, new) = match change {
+                Some(change) if allowed.contains(&change.id) => (change.old, change.new),
+                Some(_) => continue,
+                // It has that already, maybe from another entry, which can go.
+                None => (now.clone().unwrap_or_default(), now.unwrap_or_default()),
+            };
+            let file = folder.join("new").join(&left.path);
+            yebisu_gallery::write(&file, new.as_bytes())?;
+            let script = [seen.unwrap_or_default(), made.unwrap_or_default()];
+            let script = script.each_ref().map(String::as_str);
+            journal.put(&to, &file, Some(&old), Some(script))?;
+        }
+        if done.is_more {
+            let home = folder.join("home");
+            notes.push(format!(
+                "A script made more for the home folder than is put there. The rest is in {}.",
+                home.display()
+            ));
         }
         Ok(notes)
+    }
+
+    /// What the entry has in the person's home folder now, and what of that runs by
+    /// itself. A script can put anything there, so all of it is named.
+    pub fn told(&self, key: &str) -> Vec<String> {
+        /// Characters of names in one sentence.
+        const LENGTH: usize = 280;
+        let Ok(journal) = Journal::open(&self.folder(key)) else {
+            return Vec::new();
+        };
+        let puts: BTreeSet<String> = journal
+            .in_place()
+            .filter(|path| {
+                !path.starts_with(&self.places.app) && !path.starts_with(&self.places.state)
+            })
+            .filter_map(|path| path.strip_prefix(&self.places.home).ok())
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let runs = |path: &&String| {
+            let mut all = AT_LOGIN.iter();
+            all.any(|one| {
+                path.strip_prefix(one)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
+        let at_login = puts.iter().filter(runs).map(|path| {
+            format!(
+                "It put {} into your home folder, which runs by itself when you log in or open a shell.",
+                visible(&format!("~/{path}"))
+            )
+        });
+        let mut out: Vec<String> = at_login.collect();
+        let mut names = String::new();
+        for path in puts.iter().filter(|path| !runs(path)) {
+            let path = visible(&format!("~/{path}"));
+            if !names.is_empty() && names.len() + path.len() > LENGTH {
+                out.push(format!("In your home folder it made or changed {names}."));
+                names.clear();
+            }
+            if !names.is_empty() {
+                names += ", ";
+            }
+            names += &path;
+        }
+        if !names.is_empty() {
+            out.push(format!("In your home folder it made or changed {names}."));
+        }
+        out
     }
 
     /// Takes everything out of the person's folders again.
@@ -761,11 +856,16 @@ impl Setups {
         if !folder.exists() {
             return Ok(Vec::new());
         }
-        Journal::open(&folder)?.undo()
+        take_back(&folder)
     }
 
-    /// Undoes what entries left whose mods are not in the app.
-    pub fn undo_others(&self, loaded: &dyn Fn(&str) -> bool, keys: &[String]) -> Result<()> {
+    /// Undoes what entries left whose mods are not in the app. Returns what could not be.
+    pub fn undo_others(
+        &self,
+        loaded: &dyn Fn(&str) -> bool,
+        keys: &[String],
+    ) -> Result<Vec<String>> {
+        let mut notes = Vec::new();
         let loaded: BTreeSet<PathBuf> = keys
             .iter()
             .filter(|key| loaded(key))
@@ -774,19 +874,24 @@ impl Setups {
         for entry in fs::read_dir(self.places.setups()).into_iter().flatten() {
             let folder = entry?.path();
             if !loaded.contains(&folder) {
-                Journal::open(&folder)?.undo()?;
+                notes.append(&mut take_back(&folder)?);
             }
         }
-        Ok(())
+        Ok(notes)
     }
 
-    /// Forgets an entry. `is_clean` says that nothing of the person's is only here.
-    pub fn forget(&self, key: &str, is_clean: bool) -> Result<()> {
+    /// Forgets an entry and its folder, but for copies of the person's files that its
+    /// notes speak of.
+    pub fn forget(&self, key: &str, notes: &mut Vec<String>) {
         let folder = self.folder(key);
-        if is_clean {
-            return Ok(remove(&folder)?);
+        let gone = match notes.is_empty() {
+            true => remove(&folder).map_err(Into::into),
+            false => self.clear(&folder),
+        };
+        if let Err(error) = gone {
+            let folder = folder.display();
+            notes.push(format!("{folder} could not be deleted: {error}"));
         }
-        self.clear(&folder)
     }
 
     /// Whether Python programs of mods need to hear of the entry's packages.
@@ -807,154 +912,30 @@ pub fn python_folders(places: &Places) -> Vec<PathBuf> {
     all
 }
 
-fn has_file(folder: &Path) -> bool {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    entries.into_iter().any(|entry| {
-        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        !is_folder || has_file(&entry.path())
-    })
-}
-
-/// Files and folders that are not in `old`, or are other ones there.
-fn new_in(made: &Path, old: &Path, below: &str, out: &mut BTreeMap<String, PathBuf>) -> Result<()> {
-    if !made.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(made)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let (path, old) = (entry.path(), old.join(&name));
-        let below = match below {
-            "" => name,
-            below => format!("{below}/{name}"),
-        };
-        if path.is_dir() && old.is_dir() {
-            new_in(&path, &old, &below, out)?;
-        } else if !old.exists() || path.is_file() && !is_same(&path, &old).unwrap_or(true) {
-            out.insert(below, path);
+/// Takes back what an entry put somewhere. A journal that cannot be read is put aside, so
+/// that it keeps nothing from being stopped, removed or started.
+fn take_back(folder: &Path) -> Result<Vec<String>> {
+    match Journal::open(folder) {
+        Ok(mut journal) => journal.undo(),
+        Err(error) => {
+            let aside = Journal::put_aside(folder)?;
+            Ok(vec![format!(
+                "What it put into your home folder could not be taken back: {error}. The list \
+                 of it is {}.",
+                aside.display()
+            )])
         }
     }
-    Ok(())
 }
 
-/// A file a build made in the copy of the repository that a mod imports.
-fn find_made(folder: &Path, look: &Look, name: &str, lost: &str) -> Option<PathBuf> {
-    let of = look.plan.mods.get(name)?;
-    let work = match &of.repository {
-        Some(repository) => folder.join("others").join(repository.replace('/', "__")),
-        None => folder.join("work"),
-    };
-    let own = of.folder.strip_prefix(&of.root).ok()?;
-    let direct = work.join(own).join(lost);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let end = Path::new(name).join(lost);
-    let mut open = vec![(work, 0)];
-    while let Some((folder, depth)) = open.pop() {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let skipped = ["node_modules", ".git", "target"];
-            let is_skipped = skipped.iter().any(|name| path.ends_with(name));
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                if !is_skipped && depth < 8 {
-                    open.push((path, depth + 1));
-                }
-            } else if path.ends_with(&end) {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-/// The programs in a folder by their names.
-fn programs_in(bin: &Path) -> Vec<(String, PathBuf)> {
-    let entries = fs::read_dir(bin).into_iter().flatten().flatten();
-    let mut out: Vec<(String, PathBuf)> = entries
-        .filter_map(|entry| {
-            let path = entry.path();
-            let about = fs::metadata(&path).ok()?;
-            let is_program = about.is_file() && about.permissions().mode() & 0o111 != 0;
-            let name = entry.file_name().into_string().ok()?;
-            // Nobody but Herdr is called so.
-            let is_other = !["herdr", "herdr-app", "herdr-core", "hc"].contains(&name.as_str());
-            (is_program && is_other).then_some((name, path))
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-fn code_of(look: &Look, name: &str) -> String {
-    let files = look.plan.mods.get(name).map(|of| of.files.files());
-    let files = files.into_iter().flatten().filter(|file| {
-        let end = file.below.extension().and_then(|end| end.to_str());
-        ["js", "mjs", "cjs", "sh", "py", "json"].contains(&end.unwrap_or_default())
-    });
-    let texts: Vec<String> = files.filter_map(|file| text_of(&file.path)).collect();
-    texts.join("\n")
-}
-
-/// Whether the code looks for programs in the person's own folder for them.
-fn names_local_bin(look: &Look) -> bool {
-    let mut names = look.plan.mods.keys();
-    names.any(|name| {
-        let code = code_of(look, name);
-        code.contains(".local/bin") || code.contains("\".local\"") || code.contains("'.local'")
-    })
-}
-
-/// Many mods look for their helper in their own folder `bin`, by a name with the
-/// system's. The one that was built is linked there too.
-fn beside_mods(look: &Look, program: &str, path: &Path, made: &mut Made) -> Result<()> {
-    let ends: &[&str] = if cfg!(target_os = "macos") {
-        &[
-            "",
-            "-darwin-arm64",
-            "-darwin-aarch64",
-            "-macos-arm64",
-            "-macos",
-            "-darwin",
-            "-aarch64-apple-darwin",
-        ]
-    } else if cfg!(target_arch = "aarch64") {
-        &[
-            "",
-            "-linux-arm64",
-            "-linux-aarch64",
-            "-linux",
-            "-aarch64-unknown-linux-gnu",
-        ]
-    } else {
-        &[
-            "",
-            "-linux-amd64",
-            "-linux-x86_64",
-            "-linux-x64",
-            "-linux",
-            "-x86_64-unknown-linux-gnu",
-            "-x86_64-unknown-linux-musl",
-        ]
-    };
-    for (name, of) in &look.plan.mods {
-        let code = code_of(look, name);
-        let is_wanted = code.contains(program)
-            && ["/bin/", "\"bin\"", "'bin'", "`bin`", "/bin`", "bin/"]
-                .iter()
-                .any(|part| code.contains(part));
-        if !is_wanted {
-            continue;
-        }
-        for end in ends {
-            let file = format!("bin/{program}{end}");
-            if !of.folder.join(&file).exists() {
-                let files = made.entry(name.clone()).or_default();
-                files.entry(file).or_insert_with(|| path.to_owned());
-            }
-        }
+/// A link where nothing is; otherwise both are named.
+fn link(journal: &mut Journal, at: &Path, to: &Path, notes: &mut Vec<String>) -> Result<()> {
+    if !journal.link(at, to)? && !fs::read_link(at).is_ok_and(|now| now == to) {
+        notes.push(format!(
+            "{} was there already and stays as it is. The entry's is {}.",
+            at.display(),
+            to.display()
+        ));
     }
     Ok(())
 }
