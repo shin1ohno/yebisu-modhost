@@ -506,7 +506,7 @@ fn a_window_that_was_covered_in_the_background_is_painted_again() -> Outcome {
     std::thread::sleep(Duration::from_millis(200));
     client.quiet(3)?;
     // Nobody looks at the new one either.
-    assert_eq!(client.frames, before);
+    assert!(client.frames == before);
     client.send(ClientControl::Visible {
         win: client.front(),
         on: true,
