@@ -21,7 +21,7 @@ use super::{
     before::{self, Before},
     difference::difference,
     entry::Look,
-    journal::{BOTH, Journal, settled_text, text_there},
+    journal::{Journal, both_of, settled_text, text_there},
     merge::merged,
     setup::{Setups, hash_of},
     without::Without,
@@ -208,7 +208,7 @@ impl Setups {
             Work::Setting(setting) => {
                 let path = self.places.home.join(setting.agent.file());
                 let value = self.filled(setting, &str::to_owned);
-                let both = folder.join(BOTH);
+                let both = both_of(folder);
                 let old = person.text(&path).map_err(Into::into);
                 let settled = old.and_then(|old| settled_text(old, setting.kind, &value, &both));
                 let settled = match settled {

@@ -14,7 +14,8 @@ use serde_json::Value;
 use yebisu_gallery::setup::settings::{self, Added, Kind};
 
 use super::{
-    journal::{Journal, hash, hash_of_file, parsed, real, settled_text, there, written},
+    journal::{Journal, hash, hash_of_file, line_of, parsed, real, settled_text, there, written},
+    kept::How,
     merge::{merged, parted},
 };
 use crate::Result;
@@ -54,6 +55,15 @@ enum Taken {
     Stays,
 }
 
+/// What came of taking a change out of its file.
+pub(super) struct Off {
+    /// Why the person's file is not back as they had it.
+    pub how: Option<How>,
+    /// Its status line was still there as the entry wrote it, so nothing runs the script
+    /// of that any more.
+    pub has_line: bool,
+}
+
 fn text(bytes: Option<&[u8]>) -> Option<String> {
     String::from_utf8(bytes.unwrap_or_default().to_vec()).ok()
 }
@@ -61,6 +71,32 @@ fn text(bytes: Option<&[u8]>) -> Option<String> {
 impl Layer {
     pub fn real(&self) -> PathBuf {
         real(&self.path)
+    }
+
+    /// The status line of a script with two of them, if it made one.
+    pub fn both(&self) -> Option<&str> {
+        match &self.what {
+            What::Setting { added, .. } if added.both.is_some() => {
+                added.value.get("command")?.as_str()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether these settings have that line.
+    fn has_line(&self, now: Option<&[u8]>) -> bool {
+        let now = text(now).and_then(|text| parsed(&text).ok());
+        now.is_some_and(|now| line_of(&now) == self.both())
+    }
+
+    /// The copies that it needs.
+    pub fn copies(&self) -> impl Iterator<Item = &Path> {
+        let script = match &self.what {
+            What::Script { seen, made } => vec![seen, made],
+            _ => Vec::new(),
+        };
+        let all = self.before.iter().chain(script);
+        all.map(PathBuf::as_path)
     }
 
     fn off(&self, now: Option<&[u8]>) -> Result<Taken> {
@@ -83,9 +119,13 @@ impl Layer {
             What::Setting { kind, added, .. } => {
                 let mut all = parsed(&now)?;
                 settings::take_out(&mut all, *kind, added);
-                Some(match all == parsed(&was)? {
-                    true => was,
-                    false => written(&all, &now)?,
+                // Where nothing is left to take out, not even a space changes.
+                Some(if all == parsed(&now)? {
+                    now
+                } else if all == parsed(&was)? {
+                    was
+                } else {
+                    written(&all, &now)?
                 })
             }
         };
@@ -128,9 +168,15 @@ impl Layer {
 
     /// Lays it on `base`, and writes down what that was.
     fn on(&mut self, base: Option<Vec<u8>>, had: &[u8], of: &Journal) -> Result<Vec<u8>> {
-        let (new, adds) = self.laid(base.as_deref(), had, &of.both())?;
+        let both = of.both();
+        let (new, adds) = self.laid(base.as_deref(), had, &both)?;
+        let is_needless = self.both().is_some() && self.has_line(Some(had));
         if let (What::Setting { added, .. }, Some(adds)) = (&mut self.what, adds) {
-            of.write_both(&adds)?;
+            match &adds.both {
+                Some(script) => yebisu_gallery::write(&both, script.as_bytes())?,
+                None if is_needless => yebisu_gallery::remove(&both)?,
+                None => {}
+            }
             *added = adds;
         }
         let before = base.map(|base| of.copy_of(&self.path, &base));
@@ -146,6 +192,8 @@ type Of<'a> = (&'a Layer, Option<PathBuf>);
 /// What a file will be once the layers of one entry are taken off it, without changing
 /// anything. A layer that somebody wrote over stays, as it does then.
 pub(super) fn without(now: Option<Vec<u8>>, mut layers: Vec<Of<'_>>) -> Option<Vec<u8>> {
+    // What is gone stays gone.
+    now.as_ref()?;
     layers.sort_by_key(|(layer, _)| Reverse(layer.order));
     let mut file = now;
     let mut lifted = Vec::new();
@@ -167,7 +215,7 @@ pub(super) fn without(now: Option<Vec<u8>>, mut layers: Vec<Of<'_>>) -> Option<V
 
 impl Journal {
     /// Takes one change out of its file, whatever other entries did to that since.
-    pub(super) fn take_off(&self, layer: &Layer, notes: &mut Vec<String>) -> Result<()> {
+    pub(super) fn take_off(&self, layer: &Layer) -> Result<Off> {
         let path = layer.real();
         let mut others = self.others();
         let mut later = Vec::new();
@@ -181,10 +229,21 @@ impl Journal {
             Ok(now) => now,
             // One that is too large to be changed came where nothing was.
             Err(_) if later.is_empty() && is_as_it_came(&path, layer) => {
-                return Ok(fs::remove_file(&path)?);
+                fs::remove_file(&path)?;
+                return Ok(Off {
+                    how: None,
+                    has_line: false,
+                });
             }
             Err(error) => return Err(error.into()),
         };
+        // Somebody took it away. What the person had before is not there again by that.
+        if now.is_none() {
+            return Ok(Off {
+                how: layer.before.is_some().then_some(How::Gone),
+                has_line: false,
+            });
+        }
         let mut file = now.clone();
         let mut lifted = Vec::new();
         for (at, one) in later {
@@ -192,19 +251,17 @@ impl Journal {
                 lifted.push((at, one, std::mem::replace(&mut file, below)));
             }
         }
+        let has_line = layer.has_line(file.as_deref());
         let Taken::To(mut file) = layer.off(file.as_deref())? else {
-            let kept = layer
-                .before
-                .as_ref()
-                .map(|before| format!(" What it was before is in {}.", before.display()));
-            let (path, kept) = (layer.path.display(), kept.unwrap_or_default());
-            notes.push(format!(
-                "{path} was changed since and stays as it is.{kept}"
-            ));
-            return Ok(());
+            return Ok(Off {
+                how: Some(How::Changed),
+                has_line,
+            });
         };
+        let mut needless = Vec::new();
         let mut changed = Vec::new();
         for (at, mut one, had) in lifted.into_iter().rev() {
+            needless.extend(one.before.clone());
             file = Some(one.on(file, &had.unwrap_or_default(), &others[at])?);
             changed.push((at, one));
         }
@@ -215,11 +272,18 @@ impl Journal {
             }
             other.save()?;
         }
-        match file {
-            _ if file == now => Ok(()),
-            Some(bytes) => Ok(yebisu_gallery::write(&path, &bytes)?),
-            None => Ok(yebisu_gallery::remove(&layer.path)?),
+        for copy in needless {
+            yebisu_gallery::remove(&copy)?;
         }
+        match file {
+            _ if file == now => {}
+            Some(bytes) => yebisu_gallery::write(&path, &bytes)?,
+            None => yebisu_gallery::remove(&layer.path)?,
+        }
+        Ok(Off {
+            how: None,
+            has_line,
+        })
     }
 }
 

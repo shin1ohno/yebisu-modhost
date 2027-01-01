@@ -50,10 +50,10 @@ fn now(home: &Path) -> BTreeMap<&'static str, Option<Vec<u8>>> {
 }
 
 /// What is told before is what comes, for each of several entries, in each order, and
-/// where the person changed something.
+/// where the person changed something or took it away.
 #[test]
 fn what_will_be_there_is_told_before_the_entry_goes() -> Test {
-    for edited in ["", "deploy", "both", "settings"] {
+    for edited in ["", "deploy", "both", "settings", "-"] {
         for order in [
             [0, 1, 2],
             [0, 2, 1],
@@ -65,7 +65,10 @@ fn what_will_be_there_is_told_before_the_entry_goes() -> Test {
             let root = tempfile::tempdir()?;
             let all = world(root.path())?;
             let home = root.path().join("home");
-            if !edited.is_empty() {
+            if edited == "-" {
+                fs::remove_file(home.join("deploy"))?;
+                fs::remove_file(home.join("settings"))?;
+            } else if !edited.is_empty() {
                 let text = fs::read_to_string(home.join(edited))?;
                 let text = text.replace("\"x\"", "\"y\"");
                 let end = if edited == "settings" {
@@ -90,7 +93,7 @@ fn what_will_be_there_is_told_before_the_entry_goes() -> Test {
                     (name, bytes)
                 });
                 assert_eq!(now(&home), before, "looking changed something");
-                Journal::open(&all[at])?.undo()?;
+                Journal::open(&all[at])?.take_back()?;
                 for (name, bytes) in now(&home) {
                     let is_told = told.contains(&(name, bytes));
                     assert!(is_told, "{name}, {edited:?} edited, {at} of {order:?}");

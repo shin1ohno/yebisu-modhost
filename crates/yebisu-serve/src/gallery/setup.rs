@@ -31,6 +31,7 @@ use super::{
     card::{Offer, Placed, own_copy, replaced},
     entry::Look,
     journal::{Journal, text_there},
+    kept::{self, Stayed},
     made::{APP, Left, Search, is_shared, leads_to_entry, names_local_bin},
     runner::{Job, Runner},
     without::Without,
@@ -608,11 +609,13 @@ impl Setups {
         };
         let name = |path: &String| visible(&format!("~/{path}"));
         let (at_login, others): (Vec<&String>, Vec<&String>) = puts.iter().partition(runs);
-        words::told(
+        let mut told = kept_for(&folder, &journal);
+        told.extend(words::told(
             &at_login.into_iter().map(name).collect::<Vec<_>>(),
             &others.into_iter().map(name).collect::<Vec<_>>(),
             &journal.file(),
-        )
+        ));
+        told
     }
 
     /// Takes everything out of the person's folders again.
@@ -621,7 +624,29 @@ impl Setups {
         if !folder.exists() {
             return Ok(Vec::new());
         }
-        take_back(&folder)
+        let back = take_back(&folder)?;
+        Ok(back.told(&|_| false))
+    }
+
+    /// Puts what this version brings into the person's folders, in the place of what the
+    /// entry has there. Returns what the person should know, when all of that is over.
+    pub fn exchange(
+        &self,
+        key: &str,
+        look: &Look,
+        record: &Record,
+        allowed: &BTreeSet<String>,
+    ) -> Result<Vec<String>> {
+        let folder = self.folder(key);
+        let back = match folder.exists() {
+            true => take_back(&folder)?,
+            false => Back::default(),
+        };
+        let notes = self.apply(key, look, record, allowed)?;
+        let journal = Journal::open(&folder)?;
+        let mut all = back.told(&|path| journal.puts().any(|put| put == path));
+        all.extend(notes);
+        Ok(all)
     }
 
     /// Undoes what entries left whose mods are not in the app. Returns what could not be.
@@ -639,21 +664,16 @@ impl Setups {
         for entry in fs::read_dir(self.places.setups()).into_iter().flatten() {
             let folder = entry?.path();
             if !loaded.contains(&folder) {
-                notes.append(&mut take_back(&folder)?);
+                notes.append(&mut take_back(&folder)?.told(&|_| false));
             }
         }
         Ok(notes)
     }
 
-    /// Forgets an entry and its folder, but for copies of the person's files that its
-    /// notes speak of.
+    /// Forgets an entry and its folder, but for what is kept there for the person.
     pub fn forget(&self, key: &str, notes: &mut Vec<String>) {
         let folder = self.folder(key);
-        let gone = match notes.is_empty() {
-            true => remove(&folder).map_err(Into::into),
-            false => self.clear(&folder),
-        };
-        if let Err(error) = gone {
+        if let Err(error) = kept::clear(&folder, &[]) {
             let folder = folder.display();
             notes.push(format!("{folder} could not be deleted: {error}"));
         }
@@ -677,21 +697,63 @@ pub fn python_folders(places: &Places) -> Vec<PathBuf> {
     all
 }
 
+/// What was taken back.
+#[derive(Default)]
+struct Back {
+    stayed: Vec<Stayed>,
+    /// What went wrong as a whole.
+    trouble: Option<String>,
+}
+
+impl Back {
+    /// For the person. `is_new` says which files were written again since.
+    fn told(&self, is_new: &dyn Fn(&Path) -> bool) -> Vec<String> {
+        let stayed = self.stayed.iter();
+        let stayed = stayed.filter_map(|one| one.told(is_new(&one.path)));
+        self.trouble.clone().into_iter().chain(stayed).collect()
+    }
+}
+
 /// Takes back what an entry put somewhere. A journal that cannot be read is put aside, so
 /// that it keeps nothing from being stopped, removed or started.
-fn take_back(folder: &Path) -> Result<Vec<String>> {
+fn take_back(folder: &Path) -> Result<Back> {
     Placed::forget(folder)?;
-    match Journal::open(folder) {
-        Ok(mut journal) => journal.undo(),
+    Ok(match Journal::open(folder) {
+        Ok(mut journal) => Back {
+            stayed: journal.take_back()?,
+            trouble: None,
+        },
         Err(error) => {
             let aside = Journal::put_aside(folder)?;
-            Ok(vec![format!(
-                "What it put into your home folder could not be taken back: {error}. The list \
-                 of it is {}.",
-                aside.display()
-            )])
+            Back {
+                stayed: Vec::new(),
+                trouble: Some(format!(
+                    "What it put into your home folder could not be taken back: {error}. The \
+                     list of it is in {}, with copies of the files that were there before.",
+                    aside.display()
+                )),
+            }
         }
-    }
+    })
+}
+
+/// Where there is something of the person's from before the entry came. The answer that
+/// said so first can have been lost with the link.
+fn kept_for(folder: &Path, journal: &Journal) -> Vec<String> {
+    let copies = kept::copies(folder).map(|copies| {
+        format!(
+            "Files of yours from before it came that could not be put back are in {}. This host \
+             never deletes them.",
+            copies.display()
+        )
+    });
+    let script = journal.left_script().map(|script| {
+        format!(
+            "{} runs the status line that you had before it came. This host never deletes it.",
+            script.display()
+        )
+    });
+    copies.into_iter().chain(script).collect()
 }
 
 /// A link where nothing is; otherwise both are named.

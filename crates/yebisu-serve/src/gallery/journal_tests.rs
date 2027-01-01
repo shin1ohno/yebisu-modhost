@@ -29,6 +29,12 @@ fn seen(root: &Path) -> Test<Vec<(PathBuf, String, u32)>> {
     Ok(out)
 }
 
+/// Takes everything back, and returns what the person hears about it.
+fn undo(journal: &mut Journal) -> Test<Vec<String>> {
+    let stayed = journal.take_back()?;
+    Ok(stayed.iter().filter_map(|one| one.told(false)).collect())
+}
+
 const OLD: &str = "{\n    \"model\": \"x\",\n    \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"mine\"}]}]},\n    \"statusLine\": {\"type\": \"command\", \"command\": \"my line\"}\n}";
 
 #[test]
@@ -89,7 +95,7 @@ fn the_home_folder_is_as_before_to_the_last_space() -> Test {
     // Another start of the program takes it back.
     let mut journal = Journal::open(&own)?;
     assert!(!journal.is_empty());
-    assert_eq!(journal.undo()?, Vec::<String>::new());
+    assert_eq!(undo(&mut journal)?, Vec::<String>::new());
     assert_eq!(seen(&home)?, before);
     assert!(Journal::open(&own)?.is_empty());
     Ok(())
@@ -119,7 +125,7 @@ fn what_others_changed_since_stays() -> Test {
     let text = fs::read_to_string(home.join("settings.json"))?;
     let text = text.replace("\"x\"", "\"y\"");
     fs::write(home.join("settings.json"), text)?;
-    let notes = journal.undo()?;
+    let notes = undo(&mut journal)?;
     assert!(
         notes.len() == 1 && notes[0].contains("stays as it is"),
         "{notes:?}"

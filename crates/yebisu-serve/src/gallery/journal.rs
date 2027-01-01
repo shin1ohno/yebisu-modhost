@@ -17,14 +17,17 @@ use serde_json::{Map, Value, ser::PrettyFormatter};
 use sha2::{Digest, Sha256};
 use yebisu_gallery::setup::settings::{self, Added, Kind};
 
-use super::layers::{Layer, What};
+use super::{
+    kept::{self, How, Stayed},
+    layers::{Layer, Off, What},
+};
 use crate::{Error, Result};
 
 /// The longest file of the person that is changed.
 pub const MOST_BYTES: u64 = 4 << 20;
 const FILE: &str = "journal.json";
-/// Runs the person's status line and the entry's. In the entry's folder.
-pub(super) const BOTH: &str = "both-status-lines.sh";
+/// Copies of files as they were, each for as long as the change is there.
+const BACKUP: &str = "backup";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,7 +134,8 @@ pub(super) fn parsed(text: &str) -> Result<Map<String, Value>> {
 }
 
 /// What these settings would be. Nothing if they have it already, an error if they
-/// cannot be read, so that nothing overwrites them.
+/// cannot be read, so that nothing overwrites them. A script with two status lines would
+/// be at `both`; one of the same entry that the person uses has its line already.
 pub(super) fn settled_text(
     old: Option<String>,
     kind: Kind,
@@ -139,6 +143,11 @@ pub(super) fn settled_text(
     both: &Path,
 ) -> Result<Option<Settled>> {
     let mut all = parsed(old.as_deref().unwrap_or_default())?;
+    let folder = both.parent().unwrap_or(both);
+    let runs = |command: &str| kind == Kind::StatusLine && kept::runs_script(command, folder);
+    if line_of(&all).is_some_and(runs) {
+        return Ok(None);
+    }
     let Some(added) = settings::add(&mut all, kind, value, &both.to_string_lossy()) else {
         return Ok(None);
     };
@@ -146,9 +155,9 @@ pub(super) fn settled_text(
     Ok(Some(Settled { old, new, added }))
 }
 
-/// What an agent's settings would be with this in them, for the entry of this folder.
-fn settled(folder: &Path, path: &Path, kind: Kind, value: &Value) -> Result<Option<Settled>> {
-    settled_text(text_there(path)?, kind, value, &folder.join(BOTH))
+/// The command of the status line.
+pub(super) fn line_of(all: &Map<String, Value>) -> Option<&str> {
+    all.get("statusLine")?.get("command")?.as_str()
 }
 
 impl Settled {
@@ -166,11 +175,11 @@ impl Journal {
         })
     }
 
-    /// Where it lies from then on.
+    /// One that cannot be read, with the copies of the person's files that it names.
+    /// Returns the folder where all that lies from then on.
     pub fn put_aside(folder: &Path) -> Result<PathBuf> {
-        let aside = folder.join("backup/journal.json");
-        fs::create_dir_all(folder.join("backup"))?;
-        fs::rename(folder.join(FILE), &aside)?;
+        let aside = kept::keep_all(folder, &folder.join(BACKUP))?;
+        fs::rename(folder.join(FILE), aside.join(FILE))?;
         Ok(aside)
     }
 
@@ -279,7 +288,7 @@ impl Journal {
     pub(super) fn copy_of(&self, path: &Path, bytes: &[u8]) -> Result<PathBuf> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let to = (1..)
-            .map(|count| self.folder.join("backup").join(format!("{name}.{count}")))
+            .map(|count| self.folder.join(BACKUP).join(format!("{name}.{count}")))
             .find(|to| !to.exists());
         let to = to.unwrap_or_default();
         yebisu_gallery::write(&to, bytes)?;
@@ -367,6 +376,8 @@ impl Journal {
         let moved = fs::copy(from, &fresh).and_then(|_| fs::rename(&fresh, path));
         if moved.is_err() {
             let _ = fs::remove_file(&fresh);
+            self.kept.0.pop();
+            self.save()?;
         }
         Ok(moved?)
     }
@@ -391,6 +402,11 @@ impl Journal {
     fn write(&mut self, path: &Path, old: Option<&str>, new: &str, what: What) -> Result<()> {
         self.make_room(path)?;
         let before = old.map(|old| self.copy_of(path, old.as_bytes()));
+        let script = self.both();
+        let text = match &what {
+            What::Setting { added, .. } => added.both.clone(),
+            _ => None,
+        };
         let layer = Layer {
             path: path.to_owned(),
             order: self.next_order(),
@@ -399,12 +415,15 @@ impl Journal {
             what,
         };
         self.keep(Change::File(Box::new(layer)))?;
+        if let Some(text) = text {
+            yebisu_gallery::write(&script, text.as_bytes())?;
+        }
         // Where a link leads, the person's file stays one.
         Ok(yebisu_gallery::write(&real(path), new.as_bytes())?)
     }
 
     pub fn settle(&mut self, path: &Path, kind: Kind, value: &Value) -> Result<bool> {
-        let settled = settled(&self.folder, path, kind, value)?;
+        let settled = settled_text(text_there(path)?, kind, value, &self.both())?;
         let what = |added: Added| What::Setting {
             kind,
             value: value.clone(),
@@ -419,59 +438,108 @@ impl Journal {
             }
             return Ok(false);
         };
-        self.write_both(&settled.added)?;
         let (old, new) = (settled.old.as_deref(), &settled.new);
         self.write(path, old, new, what(settled.added.clone()))?;
         Ok(true)
     }
 
-    pub(super) fn write_both(&self, added: &Added) -> Result<()> {
-        if let Some(script) = &added.both {
-            yebisu_gallery::write(&self.folder.join(BOTH), script.as_bytes())?;
+    /// The script with two status lines: the one that its change to the settings runs, or
+    /// the first place that is free. One that stayed for the person is never written over.
+    pub(super) fn both(&self) -> PathBuf {
+        let own: Vec<&str> = self.files().filter_map(Layer::both).collect();
+        let is_own = |path: &PathBuf| {
+            let name = path.to_string_lossy();
+            !path.exists() || own.iter().any(|command| command.contains(&*name))
+        };
+        kept::scripts(&self.folder).find(is_own).unwrap_or_default()
+    }
+
+    /// Whether the person has a script that one of them wrote.
+    pub(super) fn left_script(&self) -> Option<PathBuf> {
+        let own: Vec<&str> = self.files().filter_map(Layer::both).collect();
+        let is_left = |path: &PathBuf| {
+            let name = path.to_string_lossy();
+            !own.iter().any(|command| command.contains(&*name))
+        };
+        let there = kept::scripts(&self.folder).take_while(|path| path.exists());
+        there.into_iter().find(is_left)
+    }
+
+    /// Takes everything out again, the last first. Returns what is not as it was before:
+    /// a file that somebody changed since stays as it is, and whatever of the person's does
+    /// not come back to its place is kept for them.
+    pub(super) fn take_back(&mut self) -> Result<Vec<Stayed>> {
+        let mut stayed = Vec::new();
+        while let Some(change) = self.kept.0.last().cloned() {
+            match &change {
+                Change::File(layer) => self.take_layer(layer, &mut stayed)?,
+                other => {
+                    if let Err(error) = self.undo_one(other) {
+                        stayed.push(Stayed {
+                            path: other.path().to_owned(),
+                            how: How::Failed(error.to_string()),
+                            kept: None,
+                        });
+                    }
+                }
+            }
+            self.kept.0.pop();
+            self.save()?;
+            // Only this change needed them.
+            if let Change::File(layer) = &change {
+                for copy in layer.copies() {
+                    yebisu_gallery::remove(copy)?;
+                }
+            }
+        }
+        Ok(stayed)
+    }
+
+    fn take_layer(&self, layer: &Layer, stayed: &mut Vec<Stayed>) -> Result<()> {
+        let off = self.take_off(layer).unwrap_or_else(|error| Off {
+            how: Some(How::Failed(error.to_string())),
+            has_line: false,
+        });
+        if layer.both().is_some() {
+            let script = self.both();
+            match off.has_line {
+                true => yebisu_gallery::remove(&script)?,
+                // What somebody made of the line can run it from anywhere.
+                false => stayed.push(Stayed {
+                    path: layer.path.clone(),
+                    how: How::Line(script),
+                    kept: None,
+                }),
+            }
+        }
+        let Some(how) = off.how else {
+            return Ok(());
+        };
+        // Of several changes of one entry to a file only the first one saw the person's.
+        let real = layer.real();
+        let mut own = self.files();
+        let is_first = !own.any(|one| one.order < layer.order && one.real() == real);
+        if how == How::Gone && !is_first {
+            return Ok(());
+        }
+        let before = layer.before.as_ref().filter(|_| is_first);
+        let name = layer.path.file_name().unwrap_or_default();
+        let kept = before.map(|copy| kept::keep(&self.folder, &name.to_string_lossy(), copy));
+        let kept = kept.transpose()?;
+        let is_line = |one: &Stayed| matches!(one.how, How::Line(_));
+        let mut all = stayed.iter_mut();
+        match all.find(|one| one.path == layer.path && !is_line(one)) {
+            Some(one) => one.kept = kept,
+            None => stayed.push(Stayed {
+                path: layer.path.clone(),
+                how,
+                kept,
+            }),
         }
         Ok(())
     }
 
-    pub(super) fn both(&self) -> PathBuf {
-        self.folder.join(BOTH)
-    }
-
-    /// Takes everything out again, the last first. Returns what the person should
-    /// know: a file that somebody changed since stays as it is.
-    pub fn undo(&mut self) -> Result<Vec<String>> {
-        let mut notes = Vec::new();
-        let mut settings = Vec::new();
-        while let Some(change) = self.kept.0.last().cloned() {
-            if let Err(error) = self.undo_one(&change, &mut notes) {
-                let path = change.path().display();
-                notes.push(format!("{path} could not be put back as it was: {error}"));
-            }
-            if let Change::File(layer) = &change
-                && matches!(layer.what, What::Setting { .. })
-            {
-                settings.push(layer.path.clone());
-            }
-            self.kept.0.pop();
-            self.save()?;
-        }
-        // The person may have built it into something of their own.
-        let both = self.both();
-        let name = both.to_string_lossy().into_owned();
-        let is_named = |path: &PathBuf| {
-            let text = fs::read(path).unwrap_or_default();
-            String::from_utf8_lossy(&text).contains(&name)
-        };
-        match settings.iter().find(|path| is_named(path)) {
-            Some(path) => notes.push(format!(
-                "{} still names {name}, so that stays.",
-                path.display()
-            )),
-            None => yebisu_gallery::remove(&both)?,
-        }
-        Ok(notes)
-    }
-
-    fn undo_one(&self, change: &Change, notes: &mut Vec<String>) -> Result<()> {
+    fn undo_one(&self, change: &Change) -> Result<()> {
         match change {
             Change::Folder(path) => {
                 // Only while it is empty. Another entry that is in it takes it over.
@@ -497,10 +565,19 @@ impl Journal {
                     symlink(to, at)?;
                 }
             }
-            Change::File(layer) => self.take_off(layer, notes)?,
+            Change::File(_) => {}
         }
         Ok(())
     }
+}
+
+/// Where a script with two status lines would come, by the folder of its entry.
+pub(super) fn both_of(folder: &Path) -> PathBuf {
+    let journal = Journal::open(folder).unwrap_or_else(|_| Journal {
+        folder: folder.to_owned(),
+        kept: Kept::default(),
+    });
+    journal.both()
 }
 
 fn gone(path: &Path) -> Error {

@@ -475,11 +475,9 @@ impl Gallery {
             let Some(record) = self.home.put(ready)? else {
                 return Ok(None);
             };
-            let mut notes = self.setups.undo(key)?;
             let decided = self.state.read()?;
             let allowed = decided.changes.get(key).cloned().unwrap_or_default();
-            notes.extend(self.setups.apply(key, look, &record, &allowed)?);
-            Ok(Some(notes))
+            Ok(Some(self.setups.exchange(key, look, &record, &allowed)?))
         };
         let has_old = self.home.records()?.contains_key(key);
         // Python packages are found through a variable of the window.

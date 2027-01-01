@@ -9,6 +9,7 @@ mod coming;
 mod difference;
 mod entry;
 mod journal;
+mod kept;
 mod layers;
 mod made;
 mod merge;
