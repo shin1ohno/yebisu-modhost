@@ -41,6 +41,28 @@ pub fn shorten(text: &str, most: usize) -> String {
     out
 }
 
+/// A text of the gallery as it is, for what the person approves: a character that would
+/// not be seen, or that hides or moves others, stands there by its number.
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\n' | '\t') || !c.is_control() && !is_direction(c) && !is_unseen(c) {
+            out.push(c);
+        } else {
+            out += &c.escape_unicode().to_string();
+        }
+    }
+    out
+}
+
+/// Characters without a width, and blank ones that no editor tells from a space.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180e}' | '\u{200b}'..='\u{200d}' | '\u{2028}' | '\u{2029}'
+        | '\u{2060}'..='\u{2065}' | '\u{206a}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
 /// Characters that make a text read in another order than it is written.
 fn is_direction(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

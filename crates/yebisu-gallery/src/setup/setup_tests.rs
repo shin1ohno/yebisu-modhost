@@ -193,3 +193,27 @@ fn the_hash_follows_the_steps() -> Test {
     assert!(one.has_commands());
     Ok(())
 }
+
+/// Somebody set a limit for our hook and another padding for our line.
+#[test]
+fn what_others_changed_in_a_setting_does_not_keep_it() {
+    let command = |name: &str| json!({"type": "command", "command": name});
+    let mut all =
+        json!({"statusLine": command("mine"), "hooks": {"Stop": [{"hooks": [command("mine")]}]}});
+    let was = all.clone();
+    let Some(map) = all.as_object_mut() else {
+        panic!("no object");
+    };
+    let hooks = json!({"Stop": [{"hooks": [command("theirs")]}]});
+    let hooks = settings::add(map, settings::Kind::Hooks, &hooks, "/both");
+    let line = settings::add(map, settings::Kind::StatusLine, &command("its"), "/both");
+    map["hooks"]["Stop"][1]["hooks"][0]["timeout"] = 5.into();
+    map["statusLine"]["padding"] = 1.into();
+    settings::take_out(map, settings::Kind::StatusLine, &line.unwrap_or_default());
+    settings::take_out(map, settings::Kind::Hooks, &hooks.unwrap_or_default());
+    assert_eq!(all["hooks"], was["hooks"]);
+    assert_eq!(
+        all["statusLine"],
+        json!({"type": "command", "command": "mine", "padding": 1})
+    );
+}

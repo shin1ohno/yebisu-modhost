@@ -508,18 +508,55 @@ pub fn add(all: &mut Map<String, Value>, kind: Kind, value: &Value, both: &str) 
     }
 }
 
+/// The line before ours, with what somebody else set in ours since.
+fn line_before(before: &Value, ours: &Value, now: &Value) -> Value {
+    let mut line = before.clone();
+    for (key, value) in now.as_object().into_iter().flatten() {
+        if key != "command" && ours.get(key) != Some(value) {
+            line[key.as_str()] = value.clone();
+        }
+    }
+    line
+}
+
+/// Takes one hook with each of these commands out, the last one of them, where
+/// somebody changed what is around them.
+fn take_hooks(there: &mut Vec<Value>, group: &Value) {
+    for command in json::list(group, "hooks")
+        .iter()
+        .filter_map(|hook| hook.get("command"))
+    {
+        let is_ours = |hook: &Value| hook.get("command") == Some(command);
+        let found = there.iter().enumerate().rev().find_map(|(at, other)| {
+            let hooks = json::list(other, "hooks");
+            Some((at, hooks.iter().rposition(is_ours)?))
+        });
+        let Some((at, hook)) = found else {
+            continue;
+        };
+        if let Some(Value::Array(hooks)) = there[at].get_mut("hooks") {
+            hooks.remove(hook);
+            if hooks.is_empty() {
+                there.remove(at);
+            }
+        }
+    }
+}
+
 /// Takes out what [`add`] brought, as far as it is still there.
 pub fn take_out(all: &mut Map<String, Value>, kind: Kind, added: &Added) {
     match kind {
         Kind::StatusLine => {
-            let is_ours = all
-                .get("statusLine")
-                .is_some_and(|line| same(line, &added.value));
-            if !is_ours {
+            let command = added.value.get("command");
+            let now = all.get("statusLine").cloned().unwrap_or_default();
+            if command.is_none() || now.get("command") != command {
                 return;
             }
             match &added.before {
-                Some(before) => drop(all.insert("statusLine".to_owned(), before.clone())),
+                Some(before) => {
+                    let line = line_before(before, &added.value, &now);
+                    all.insert("statusLine".to_owned(), line);
+                }
                 None => drop(all.shift_remove("statusLine")),
             }
         }
@@ -530,8 +567,9 @@ pub fn take_out(all: &mut Map<String, Value>, kind: Kind, added: &Added) {
             for (event, groups) in added.value.as_object().into_iter().flatten() {
                 if let Some(Value::Array(there)) = hooks.get_mut(event) {
                     for group in groups.as_array().into_iter().flatten() {
-                        if let Some(at) = there.iter().position(|other| same(other, group)) {
-                            there.remove(at);
+                        match there.iter().rposition(|other| same(other, group)) {
+                            Some(at) => drop(there.remove(at)),
+                            None => take_hooks(there, group),
                         }
                     }
                 }

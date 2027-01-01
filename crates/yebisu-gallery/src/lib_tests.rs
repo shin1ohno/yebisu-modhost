@@ -1,6 +1,6 @@
 use std::os::unix::fs::symlink;
 
-use super::{disk::read_untrusted, shorten};
+use super::{disk::read_untrusted, shorten, visible};
 use crate::{
     place::Kind,
     world::{Test, World, put},
@@ -39,4 +39,14 @@ fn a_file_that_never_ends_is_not_read() -> Test {
     crate::scan::scan_plan(&plan);
     crate::licence::licence(&root, &root);
     Ok(())
+}
+
+#[test]
+fn nothing_in_a_command_is_unseen() {
+    let plain = "sh -c 'echo \"日本語 ✔️\"'\n\tend";
+    assert_eq!(visible(plain), plain);
+    assert_eq!(
+        visible("a\rb\u{202e}c\u{200b}\u{1b}[8m"),
+        "a\\u{d}b\\u{202e}c\\u{200b}\\u{1b}[8m"
+    );
 }
