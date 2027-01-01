@@ -26,20 +26,16 @@ use yebisu_gallery::{
     tools::Programs,
     visible, write_json,
 };
-use yebisu_scene_wire::{GalleryStep, GalleryStepState};
 
 use super::{
-    difference::difference,
+    card::{Offer, Placed, own_copy, replaced},
     entry::Look,
-    journal::{Journal, settled, text_there, there},
-    made::{APP, Left, Search, is_same_file, is_shared, leads_to_entry, names_local_bin},
-    merge::merged,
+    journal::{Journal, text_there},
+    made::{APP, Left, Search, is_shared, leads_to_entry, names_local_bin},
     runner::{Job, Runner},
+    without::Without,
 };
 use crate::{Result, places::Places};
-
-/// The longest difference on a card. What is not shown whole is not done.
-const MOST_SHOWN: usize = 16_000;
 
 /// Files of the person that a script may add to. It gets copies. What it writes over
 /// any other file it never saw, so the person's stays.
@@ -96,59 +92,31 @@ pub struct Outcome {
     pub text: String,
 }
 
-/// A file of the person as it is and as a script wants it.
-struct Changed {
-    id: String,
-    old: String,
-    new: String,
-}
-
-/// What a step that runs nothing comes to.
-enum Offer {
-    /// Something comes where nothing was, or is there already.
-    Comes,
-    /// A file of the person changes. The text in the middle names the change.
-    Changes(PathBuf, String, String),
-    /// Something is there, or would be, that cannot be shown whole. So it is not done.
-    Stays(String),
-}
-
 /// What the steps of one version of an entry came to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Done {
     /// The hash of the steps and of what they take.
-    steps: String,
-    outcomes: Vec<Outcome>,
+    pub(super) steps: String,
+    pub(super) outcomes: Vec<Outcome>,
     /// Whether what they made was looked at to the end.
     is_gathered: bool,
     pub made: Made,
     /// Programs by their name.
     programs: BTreeMap<String, PathBuf>,
-    left: Vec<Left>,
+    pub(super) left: Vec<Left>,
     /// They left more in their home folder than that.
     is_more: bool,
 }
 
-/// A change to a file of the person that waits for a yes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pending {
-    /// Names exactly this change.
-    pub id: String,
-    /// Of the step it belongs to; nothing if a script made it.
-    step: Option<usize>,
-    path: PathBuf,
-    difference: String,
-}
-
 pub struct Setups {
-    places: Places,
+    pub(super) places: Places,
     /// Where the person's programs are.
     here: Programs,
     pub runner: Runner,
 }
 
-fn hash_of(parts: &[&[u8]]) -> String {
+pub(super) fn hash_of(parts: &[&[u8]]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_le_bytes());
@@ -156,28 +124,6 @@ fn hash_of(parts: &[&[u8]]) -> String {
     }
     let hash = hash.finalize();
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// The hash that an approval of this content names, with the changes it shows.
-pub fn hash_with(content: &str, changes: &[&Pending]) -> String {
-    if changes.is_empty() {
-        return content.to_owned();
-    }
-    let all = changes
-        .iter()
-        .flat_map(|one| [one.id.as_bytes(), one.difference.as_bytes()]);
-    let all: Vec<&[u8]> = [content.as_bytes()].into_iter().chain(all).collect();
-    hash_of(&all)
-}
-
-/// The change of one file by another, if that can be shown.
-fn replaced(from: &Path, to: &Path) -> std::result::Result<Option<(String, String)>, String> {
-    if to.symlink_metadata().is_err() {
-        return Ok(None);
-    }
-    let old = text_there(to).map_err(|why| format!("What is there {why}"))?;
-    let new = text_there(from).map_err(|why| format!("The entry's file {why}"))?;
-    Ok(old.zip(new))
 }
 
 impl Setups {
@@ -195,7 +141,7 @@ impl Setups {
         self.places.setups().join(name)
     }
 
-    fn done(&self, key: &str) -> Done {
+    pub(super) fn done(&self, key: &str) -> Done {
         read_json(&self.folder(key).join("done.json")).unwrap_or_default()
     }
 
@@ -210,7 +156,7 @@ impl Setups {
     }
 
     /// Where a file of a step is now.
-    fn source(&self, look: &Look, place: &Place) -> Option<PathBuf> {
+    pub(super) fn source(&self, look: &Look, place: &Place) -> Option<PathBuf> {
         match place {
             Place::Repository(path) => Some(look.root.join(path)),
             Place::Mod(name, path) => Some(look.plan.mods.get(name)?.folder.join(path)),
@@ -218,7 +164,7 @@ impl Setups {
         }
     }
 
-    fn target(&self, place: &Place) -> Option<PathBuf> {
+    pub(super) fn target(&self, place: &Place) -> Option<PathBuf> {
         match place {
             Place::Home(path) => Some(self.places.home.join(path)),
             Place::App(path) => Some(self.places.app.join(path)),
@@ -227,7 +173,7 @@ impl Setups {
     }
 
     /// The setting with the folders of this host; `names` has the mods' names in the app.
-    fn filled(&self, setting: &Setting, names: &dyn Fn(&str) -> String) -> Value {
+    pub(super) fn filled(&self, setting: &Setting, names: &dyn Fn(&str) -> String) -> Value {
         let app = self.places.app.to_string_lossy();
         let home = self.places.home.to_string_lossy();
         let of_mod = |name: &str| {
@@ -235,196 +181,6 @@ impl Setups {
             folder.to_string_lossy().into_owned()
         };
         settings::filled(&setting.value, &home, &app, &of_mod)
-    }
-
-    /// The changes to files that the person has, as they would be made now. Nothing once
-    /// they are made.
-    pub fn pending(&self, key: &str, look: &Look) -> Result<Vec<Pending>> {
-        let folder = self.folder(key);
-        let mut out = Vec::new();
-        let is_applied = Journal::open(&folder).map_or(true, |journal| !journal.is_empty());
-        for (at, step) in look.setup.steps.iter().enumerate() {
-            if is_applied {
-                break;
-            }
-            let Offer::Changes(path, id, difference) = self.offer(&folder, look, &step.work) else {
-                continue;
-            };
-            out.push(Pending {
-                id,
-                step: Some(at),
-                path,
-                difference,
-            });
-        }
-        let done = self.done(key);
-        if done.steps != look.steps {
-            return Ok(out);
-        }
-        for left in done.left.iter().filter(|left| left.is_change) {
-            if let Ok(Some(change)) = self.changed(&folder, &left.path) {
-                out.push(Pending {
-                    id: change.id,
-                    step: None,
-                    path: self.places.home.join(&left.path),
-                    difference: difference(&change.old, &change.new),
-                });
-            }
-        }
-        Ok(out)
-    }
-
-    /// What a script's change of its copy means for the file as it is now. Nothing if it
-    /// has that already; why, if it cannot be shown.
-    fn changed(&self, folder: &Path, path: &str) -> std::result::Result<Option<Changed>, String> {
-        let text = |path: &Path| {
-            let text = text_there(path).map_err(|why| format!("{} {why}", path.display()))?;
-            text.ok_or_else(|| format!("{} is not there", path.display()))
-        };
-        let seen = text(&folder.join("seen").join(path))?;
-        let made = text(&folder.join("home").join(path))?;
-        let old = text(&self.places.home.join(path))?;
-        let id = |more: &str| {
-            let parts = ["left", path, &seen, &made, more];
-            hash_of(&parts.map(str::as_bytes))
-        };
-        let (new, id) = match merged(&seen, &made, &old) {
-            Ok(None) => return Ok(None),
-            Ok(Some(new)) => (new, id("")),
-            // All of it goes, so what goes is part of the approval.
-            Err(new) => (new, id(&old)),
-        };
-        if difference(&old, &new).len() > MOST_SHOWN {
-            return Err("the difference is too long to be shown".to_owned());
-        }
-        Ok(Some(Changed { id, old, new }))
-    }
-
-    /// What a step would do to what is there.
-    fn offer(&self, folder: &Path, look: &Look, work: &Work) -> Offer {
-        let (change, id, shown) = match work {
-            Work::Run { .. } => return Offer::Comes,
-            Work::Copy { from, to } => {
-                let Some((from, path)) = self.source(look, from).zip(self.target(to)) else {
-                    return Offer::Comes;
-                };
-                if from.is_dir() || is_same_file(&from, &path) {
-                    return Offer::Comes;
-                }
-                let (old, new) = match replaced(&from, &path) {
-                    Ok(Some(both)) => both,
-                    Ok(None) => return Offer::Comes,
-                    Err(why) => return Offer::Stays(why),
-                };
-                // All of it goes, so what goes is part of the approval.
-                let name = path.as_os_str().as_encoded_bytes();
-                let id = hash_of(&[b"copy", name, old.as_bytes(), new.as_bytes()]);
-                (Some(path), id, difference(&old, &new))
-            }
-            Work::Setting(setting) => {
-                let path = self.places.home.join(setting.agent.file());
-                let value = self.filled(setting, &str::to_owned);
-                let settled = match settled(folder, &path, setting.kind, &value) {
-                    Ok(Some(settled)) => settled,
-                    Ok(None) => return Offer::Comes,
-                    Err(error) => return Offer::Stays(format!("The settings: {error}")),
-                };
-                let old = settled.old.as_deref();
-                let mut shown = difference(old.unwrap_or_default(), &settled.new);
-                // The entry's command stands in there, and not in the settings.
-                if let Some(script) = settled.script() {
-                    let name = settled.script_file(folder);
-                    shown += &format!("\n {} is new:\n{}", name.display(), difference("", script));
-                }
-                let id = serde_json::to_string(setting).unwrap_or_default();
-                let change = old.is_some().then_some(path);
-                (change, hash_of(&[id.as_bytes()]), shown)
-            }
-        };
-        match change {
-            _ if shown.len() > MOST_SHOWN => {
-                Offer::Stays("The difference is too long to be shown".to_owned())
-            }
-            Some(path) => Offer::Changes(path, id, shown),
-            None => Offer::Comes,
-        }
-    }
-
-    /// The steps for the person, with their state.
-    pub fn shown(&self, key: &str, look: &Look, pending: &[Pending]) -> Vec<GalleryStep> {
-        let done = self.done(key);
-        let is_done = done.steps == look.steps && !look.setup.steps.is_empty();
-        let folder = self.folder(key);
-        let journal = Journal::open(&folder).ok();
-        let applied = journal.as_ref().is_some_and(|journal| !journal.is_empty());
-        let has_put = |path: &Path| {
-            let mut journal = journal.iter().flat_map(Journal::puts);
-            journal.any(|put| put == path)
-        };
-        let steps = look.setup.steps.iter().enumerate().map(|(at, step)| {
-            let outcome = done.outcomes.get(at).filter(|_| is_done);
-            let waits = pending.iter().find(|one| one.step == Some(at));
-            let mut shown = GalleryStep {
-                title: shorten(&step.title, 300),
-                why: shorten(&step.why, 400),
-                difference: visible(waits.map_or("", |one| &one.difference)),
-                ..GalleryStep::default()
-            };
-            match &step.work {
-                Work::Run { script, folder, .. } => {
-                    shown.command = visible(script);
-                    shown.folder = visible(&folder.shown());
-                }
-                Work::Copy { to, .. } => shown.file = visible(&to.shown()),
-                Work::Setting(setting) => {
-                    shown.file = format!("~/{}", setting.agent.file());
-                    if waits.is_none() {
-                        let value = self.filled(setting, &str::to_owned);
-                        let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-                        shown.difference = visible(&difference("", &text));
-                    }
-                }
-            }
-            let (from, target) = match &step.work {
-                Work::Copy { from, to } => (self.source(look, from), self.target(to)),
-                _ => (None, None),
-            };
-            let is_in = target.as_ref().is_some_and(|path| has_put(path));
-            let is_folder = from.is_some_and(|from| from.is_dir());
-            if is_folder && !is_in && target.is_some_and(|path| path.is_dir()) {
-                shown.why += " What is there by the same names stays as it is.";
-            }
-            if let Offer::Stays(why) = self.offer(&folder, look, &step.work)
-                && !is_in
-            {
-                shown.difference = String::new();
-                shown.state = GalleryStepState::Failed;
-                shown.outcome = visible(&format!("{why}, so it stays as it is."));
-                return shown;
-            }
-            shown.state = match (&step.work, outcome) {
-                (Work::Run { .. }, Some(outcome)) if outcome.is_ok => GalleryStepState::Done,
-                (Work::Run { .. }, Some(_)) => GalleryStepState::Failed,
-                (Work::Copy { .. } | Work::Setting(_), _) if applied => GalleryStepState::Done,
-                _ => GalleryStepState::Waiting,
-            };
-            shown.outcome = outcome.map(|one| one.text.clone()).unwrap_or_default();
-            shown
-        });
-        let mut steps: Vec<GalleryStep> = steps.collect();
-        let asks = pending.iter().filter(|one| one.step.is_none());
-        steps.extend(asks.map(|one| GalleryStep {
-            title: "Change a file of yours as its script asks".to_owned(),
-            why: "The script got a copy of this file and changed that.".to_owned(),
-            file: match one.path.strip_prefix(&self.places.home) {
-                Ok(path) => format!("~/{}", path.display()),
-                Err(_) => one.path.display().to_string(),
-            },
-            difference: visible(&one.difference),
-            state: GalleryStepState::Asks,
-            ..GalleryStep::default()
-        }));
-        steps
     }
 
     /// Runs the commands of an entry, once: those that worked never run again for the
@@ -556,8 +312,11 @@ impl Setups {
                 fs::create_dir_all(home.join(name))?;
             }
         }
+        // An update runs them before the old version is taken back. What that put into
+        // these files is not the person's.
+        let person = Without::new(folder);
         for name in SEEDS {
-            if let Some(bytes) = there(&self.places.home.join(name)).ok().flatten() {
+            if let Some(bytes) = person.bytes(&self.places.home.join(name)).ok().flatten() {
                 yebisu_gallery::write(&home.join(name), &bytes)?;
                 yebisu_gallery::write(&folder.join("seen").join(name), &bytes)?;
             }
@@ -616,6 +375,11 @@ impl Setups {
         }
         fs::create_dir_all(&folder)?;
         let pending = self.pending(key, look)?;
+        let person = Without::new(&folder);
+        let mut placed = Placed {
+            content: look.hash.clone(),
+            ..Placed::default()
+        };
         let mut journal = Journal::open(&folder)?;
         let mut notes = Vec::new();
         let names = |name: &str| {
@@ -624,10 +388,16 @@ impl Setups {
         };
         for (at, step) in look.setup.steps.iter().enumerate() {
             let waits = pending.iter().find(|one| one.step == Some(at));
-            if waits.is_some_and(|one| !allowed.contains(&one.id)) {
+            if let Some(one) = waits.filter(|one| !allowed.contains(&one.id)) {
+                // The card showed all of them, so this one is new since.
+                notes.push(format!(
+                    "{} changed after you allowed what the entry does to it, so it stays as it is. \
+                     Installing the entry again asks for it.",
+                    one.path.display()
+                ));
                 continue;
             }
-            if let Offer::Stays(why) = self.offer(&folder, look, &step.work) {
+            if let Offer::Stays(why) = self.offer(&person, &folder, look, &step.work) {
                 let file = match &step.work {
                     Work::Copy { to, .. } => to.shown(),
                     _ => step.title.clone(),
@@ -650,13 +420,17 @@ impl Setups {
                     journal.settle(&path, setting.kind, &value).map(drop)
                 }
             };
-            if let Err(error) = put {
-                notes.push(format!("{}: {error}", step.title));
+            match put {
+                Ok(()) => drop(placed.steps.insert(at)),
+                Err(error) => notes.push(format!("{}: {error}", step.title)),
             }
         }
         let done = self.done(key);
         if done.steps == look.steps {
-            notes.extend(self.put_made(&mut journal, &folder, look, &done, allowed)?);
+            let scripts = pending.iter().filter(|one| one.step.is_none());
+            let scripts = scripts.filter(|one| allowed.contains(&one.id));
+            let allowed = scripts.map(|one| one.path.as_path()).collect();
+            notes.extend(self.put_made(&mut journal, &folder, look, &done, &allowed)?);
             let failed = look.setup.steps.iter().zip(&done.outcomes);
             let failed = failed.filter(|(_, outcome)| !outcome.is_ok);
             notes.extend(failed.map(|(step, outcome)| {
@@ -669,6 +443,7 @@ impl Setups {
                 )
             }));
         }
+        placed.write(&folder)?;
         Ok(notes)
     }
 
@@ -685,17 +460,19 @@ impl Setups {
                 return journal.put(to, from, None, None).map(drop);
             }
             // As it was offered: another text there by now is refused.
-            return match replaced(from, to) {
+            return match replaced(&Without::nothing(), from, to) {
                 Ok(Some((old, _))) => journal.put(to, from, Some(&old), None).map(drop),
                 _ => Ok(()),
             };
         }
         // A folder is kept in the entry's own one.
-        let below = match place {
-            Place::Home(path) | Place::App(path) => path.trim_end_matches('/'),
-            _ => return Ok(()),
+        let (Place::Home(below) | Place::App(below)) = place else {
+            return Ok(());
         };
-        let own = journal.folder().join("files").join(below);
+        let below = below.trim_end_matches('/');
+        let Some(own) = own_copy(journal, place) else {
+            return Ok(());
+        };
         remove(&own)?;
         copy_all(from, &own)?;
         self.spread(journal, &own, to, below, notes)
@@ -736,7 +513,7 @@ impl Setups {
         folder: &Path,
         look: &Look,
         done: &Done,
-        allowed: &BTreeSet<String>,
+        allowed: &BTreeSet<&Path>,
     ) -> Result<Vec<String>> {
         let mut notes = Vec::new();
         let names_local = names_local_bin(look);
@@ -768,7 +545,7 @@ impl Setups {
                 }
                 continue;
             }
-            let change = match self.changed(folder, &left.path) {
+            let change = match self.changed(&Without::nothing(), folder, &left.path) {
                 Ok(change) => change,
                 Err(why) => {
                     let to = to.display();
@@ -781,7 +558,7 @@ impl Setups {
             let text = |of: &str| text_there(&folder.join(of).join(&left.path));
             let (seen, made, now) = (text("seen")?, text("home")?, text_there(&to)?);
             let (old, new) = match change {
-                Some(change) if allowed.contains(&change.id) => (change.old, change.new),
+                Some(change) if allowed.contains(to.as_path()) => (change.old, change.new),
                 Some(_) => continue,
                 // It has that already, maybe from another entry, which can go.
                 None => (now.clone().unwrap_or_default(), now.unwrap_or_default()),
@@ -915,6 +692,7 @@ pub fn python_folders(places: &Places) -> Vec<PathBuf> {
 /// Takes back what an entry put somewhere. A journal that cannot be read is put aside, so
 /// that it keeps nothing from being stopped, removed or started.
 fn take_back(folder: &Path) -> Result<Vec<String>> {
+    Placed::forget(folder)?;
     match Journal::open(folder) {
         Ok(mut journal) => journal.undo(),
         Err(error) => {

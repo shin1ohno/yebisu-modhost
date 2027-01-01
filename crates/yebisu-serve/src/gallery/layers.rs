@@ -98,38 +98,71 @@ impl Layer {
         })
     }
 
-    /// Lays it on `base`. `had` is the file with it, before it was lifted.
-    fn on(&mut self, base: Option<Vec<u8>>, had: &[u8], of: &Journal) -> Result<Vec<u8>> {
-        let old = text(base.as_deref());
-        let new = match (&mut self.what, old) {
+    /// The file with it on `base`, and what it adds there to settings. `had` is the file
+    /// with it, before it was lifted; `both` is the script of its entry for status lines.
+    fn laid(
+        &self,
+        base: Option<&[u8]>,
+        had: &[u8],
+        both: &Path,
+    ) -> Result<(Vec<u8>, Option<Added>)> {
+        Ok(match (&self.what, text(base)) {
             (What::Script { seen, made }, Some(old)) => {
                 let (seen, made) = (fs::read_to_string(seen)?, fs::read_to_string(made)?);
-                match merged(&seen, &made, &old) {
+                let new = match merged(&seen, &made, &old) {
                     Ok(new) => new.unwrap_or(old).into_bytes(),
                     Err(_) => had.to_vec(),
-                }
+                };
+                (new, None)
             }
-            (What::Setting { kind, value, added }, Some(old)) => {
+            (What::Setting { kind, value, .. }, Some(old)) => {
                 let base = base.is_some().then(|| old.clone());
-                match settled_text(base, *kind, value, &of.both())? {
-                    Some(settled) => {
-                        of.write_both(&settled.added)?;
-                        *added = settled.added;
-                        settled.new.into_bytes()
-                    }
-                    None => {
-                        *added = Added::default();
-                        old.into_bytes()
-                    }
+                match settled_text(base, *kind, value, both)? {
+                    Some(settled) => (settled.new.into_bytes(), Some(settled.added)),
+                    None => (old.into_bytes(), Some(Added::default())),
                 }
             }
-            _ => had.to_vec(),
-        };
+            _ => (had.to_vec(), None),
+        })
+    }
+
+    /// Lays it on `base`, and writes down what that was.
+    fn on(&mut self, base: Option<Vec<u8>>, had: &[u8], of: &Journal) -> Result<Vec<u8>> {
+        let (new, adds) = self.laid(base.as_deref(), had, &of.both())?;
+        if let (What::Setting { added, .. }, Some(adds)) = (&mut self.what, adds) {
+            of.write_both(&adds)?;
+            *added = adds;
+        }
         let before = base.map(|base| of.copy_of(&self.path, &base));
         self.before = before.transpose()?;
         self.hash = hash(&new);
         Ok(new)
     }
+}
+
+/// A layer, and the script for status lines of another entry if it is one of that.
+type Of<'a> = (&'a Layer, Option<PathBuf>);
+
+/// What a file will be once the layers of one entry are taken off it, without changing
+/// anything. A layer that somebody wrote over stays, as it does then.
+pub(super) fn without(now: Option<Vec<u8>>, mut layers: Vec<Of<'_>>) -> Option<Vec<u8>> {
+    layers.sort_by_key(|(layer, _)| Reverse(layer.order));
+    let mut file = now;
+    let mut lifted = Vec::new();
+    for (layer, both) in layers {
+        let Ok(Taken::To(below)) = layer.off(file.as_deref()) else {
+            continue;
+        };
+        let had = std::mem::replace(&mut file, below);
+        lifted.extend(both.map(|both| (layer, both, had.unwrap_or_default())));
+    }
+    for (layer, both, had) in lifted.into_iter().rev() {
+        match layer.laid(file.as_deref(), &had, &both) {
+            Ok((new, _)) => file = Some(new),
+            Err(_) => file = Some(had),
+        }
+    }
+    file
 }
 
 impl Journal {
@@ -190,6 +223,7 @@ impl Journal {
     }
 }
 
-fn is_as_it_came(path: &Path, layer: &Layer) -> bool {
+/// For one that is too large to be read.
+pub(super) fn is_as_it_came(path: &Path, layer: &Layer) -> bool {
     layer.before.is_none() && hash_of_file(path).is_ok_and(|now| now == layer.hash)
 }

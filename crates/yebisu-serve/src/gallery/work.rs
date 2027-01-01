@@ -16,15 +16,17 @@ use yebisu_gallery::{
     state::{Installed, State as Decided, StateFile},
 };
 use yebisu_scene_wire::{
-    GalleryAnswer, GalleryAsk, GalleryItem, GalleryKind, limits::MAX_GALLERY_PAGE,
+    GalleryAnswer, GalleryAsk, GalleryItem, GalleryKind, GalleryStep, GalleryStepState,
+    limits::MAX_GALLERY_PAGE,
 };
 
 use super::{
+    card,
     coming::{Coming, Ticket},
     entry::{Look, Reader},
     item_of, pictures,
     refresh::{self, Tries},
-    setup::{self, Setups},
+    setup::Setups,
     words,
 };
 use crate::{
@@ -302,10 +304,11 @@ impl Gallery {
         let allowed = decided.changes.get(key);
         let is_new = |id: &String| !allowed.is_some_and(|allowed| allowed.contains(id));
         let new: Vec<_> = pending.iter().filter(|one| is_new(&one.id)).collect();
+        let changes: BTreeSet<String> = new.iter().map(|one| one.id.clone()).collect();
         Ok(words::Asked {
-            hash: setup::hash_with(&look.hash, &new),
-            changes: new.iter().map(|one| one.id.clone()).collect(),
-            steps: self.setups.shown(key, look, &pending),
+            hash: card::hash_with(&look.hash, &new),
+            steps: self.setups.shown(key, look, &pending, &changes),
+            changes,
             is_approved: false,
             told: Vec::new(),
         })
@@ -419,7 +422,9 @@ impl Gallery {
             vec!["It is installed, but stopped, so nothing of it runs.".to_owned()]
         };
         notes.extend(trouble);
-        if is_loaded && !self.asked(look, &decided)?.changes.is_empty() {
+        // A step whose file changed meanwhile has its own note.
+        let asks = |step: &GalleryStep| step.state == GalleryStepState::Asks;
+        if is_loaded && self.asked(look, &decided)?.steps.iter().any(asks) {
             let more = "A script of it wants to change files of yours. Nothing was changed; \
                         its details show the difference, and installing it again asks for it.";
             notes.push(more.to_owned());

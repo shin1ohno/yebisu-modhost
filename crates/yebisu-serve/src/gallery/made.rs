@@ -12,7 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use yebisu_gallery::{install::Made, is_same, remove};
 
-use super::{entry::Look, journal::there, runner::Runner, setup::SEEDS};
+use super::{entry::Look, journal::there, runner::Runner, setup::SEEDS, without::Without};
 use crate::{Error, Result};
 
 /// Herdr's folder in an entry's own home folder. Scripts that do not ask take this one.
@@ -244,6 +244,9 @@ impl<'a> Search<'a> {
     /// New files and folders, and copies of the person's files that changed. Once there
     /// are too many, the rest is left out.
     fn left(&mut self, home: &Path) -> Result<Vec<Left>> {
+        // What the version before put there is not the person's, and goes before this
+        // one comes in.
+        let person = Without::new(self.folder);
         let setups = self.folder.parent().unwrap_or(self.folder);
         let mut out = Vec::new();
         let mut open = vec![String::new()];
@@ -257,16 +260,16 @@ impl<'a> Search<'a> {
                     continue;
                 }
                 let real = self.person.join(&path);
-                let is_new = real.symlink_metadata().is_err();
+                let is_new = !person.is_there(&real);
                 let is_open = match is_new {
                     true => is_shared(&path),
-                    false => real.is_dir() && !leads_to_entry(&real, setups),
+                    false => person.is_folder(&real) && !leads_to_entry(&real, setups),
                 };
                 if is_folder && is_open {
                     open.push(path);
                     continue;
                 }
-                if is_new && is_folder && !self.has_file(&made)? || is_same_file(&made, &real) {
+                if is_new && is_folder && !self.has_file(&made)? || person.has_same(&real, &made) {
                     continue;
                 }
                 let seen = self.folder.join("seen").join(&path);

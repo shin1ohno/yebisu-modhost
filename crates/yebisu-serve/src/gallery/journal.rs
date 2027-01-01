@@ -24,7 +24,7 @@ use crate::{Error, Result};
 pub const MOST_BYTES: u64 = 4 << 20;
 const FILE: &str = "journal.json";
 /// Runs the person's status line and the entry's. In the entry's folder.
-const BOTH: &str = "both-status-lines.sh";
+pub(super) const BOTH: &str = "both-status-lines.sh";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,7 +147,7 @@ pub(super) fn settled_text(
 }
 
 /// What an agent's settings would be with this in them, for the entry of this folder.
-pub fn settled(folder: &Path, path: &Path, kind: Kind, value: &Value) -> Result<Option<Settled>> {
+fn settled(folder: &Path, path: &Path, kind: Kind, value: &Value) -> Result<Option<Settled>> {
     settled_text(text_there(path)?, kind, value, &folder.join(BOTH))
 }
 
@@ -155,10 +155,6 @@ impl Settled {
     /// The script that it makes beside the settings, if it does.
     pub fn script(&self) -> Option<&str> {
         self.added.both.as_deref()
-    }
-
-    pub fn script_file(&self, folder: &Path) -> PathBuf {
-        folder.join(BOTH)
     }
 }
 
@@ -211,6 +207,32 @@ impl Journal {
         let puts = self.kept.0.iter();
         puts.filter(|change| !matches!(change, Change::Folder(_)))
             .map(Change::path)
+    }
+
+    /// Its changes to files.
+    pub(super) fn files(&self) -> impl Iterator<Item = &Layer> {
+        self.kept.0.iter().filter_map(|change| match change {
+            Change::File(layer) => Some(&**layer),
+            _ => None,
+        })
+    }
+
+    /// Its links that are there, and where they lead.
+    pub(super) fn links(&self) -> impl Iterator<Item = (&Path, &Path)> {
+        self.kept.0.iter().filter_map(|change| match change {
+            Change::Link(at, to) if fs::read_link(at).is_ok_and(|now| now == *to) => {
+                Some((at.as_path(), to.as_path()))
+            }
+            _ => None,
+        })
+    }
+
+    /// Where the link of this entry leads that takes this place once it is free.
+    pub(super) fn waits_for(&self, at: &Path) -> Option<&Path> {
+        self.kept.0.iter().find_map(|change| match change {
+            Change::Link(path, to) if path == at => Some(to.as_path()),
+            _ => None,
+        })
     }
 
     pub(super) fn layers(&mut self) -> impl Iterator<Item = &mut Layer> {
@@ -466,12 +488,7 @@ impl Journal {
                 }
                 fs::remove_file(at)?;
                 let others = self.others();
-                let mut waiting = others.iter().flat_map(|other| &other.kept.0);
-                let next = waiting.find_map(|change| match change {
-                    Change::Link(path, to) if path == at => Some(to),
-                    _ => None,
-                });
-                if let Some(to) = next {
+                if let Some(to) = others.iter().find_map(|other| other.waits_for(at)) {
                     symlink(to, at)?;
                 }
             }

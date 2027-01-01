@@ -103,7 +103,8 @@ plans and installs; this crate decides when.
 
 Some entries need more than their files. `yebisu-gallery` finds the steps, the answer to
 `details` shows each with its whole command or difference, the approval covers them, and
-`gallery/setup.rs` does them once.
+`gallery/setup.rs` does them once. `gallery/card.rs` says what they would do and how they
+stand.
 
 - Each entry has a folder in `setups`: `work` with a copy of its repository, `home`, which
   is the `HOME` of its commands, `log.txt`, `done.json`, `journal.json` and `backup`.
@@ -121,6 +122,10 @@ Some entries need more than their files. `yebisu-gallery` finds the steps, the a
   after an approval of that difference. It is kept in `backup`, and comes back with `stop`
   and `remove` as it was; what somebody else changed in it meanwhile is kept and told.
   Each entry is a layer on the file (`gallery/layers.rs`), so that one can go alone.
+- An update takes the old version back first. So its card, and what its commands get of the
+  person's files, are worked out from these files without the old version
+  (`gallery/without.rs`). What is another one than the old version has there is shown as such
+  (`gallery/before.rs`), and only `placed.json` says that a step is done, for one content.
 
 It is no isolation. A command has the person's full rights and can write anywhere by an
 absolute path; `HOME` only leads well-behaved ones aside.
@@ -143,7 +148,7 @@ describes its view once. That says nothing about whether it works well.
 (`tests/support/window.rs`) and a gallery made on the spot: `tests/attach.rs` the link and
 crashes, `tests/gallery.rs` approval, updates, stopping, removing and work without a
 network, `tests/setup.rs` setup steps, `tests/untrusted.rs` entries that mean harm,
-`tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
+`tests/update.rs` the card of an update, `tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
 
 `examples/drive.rs` does it with the real window, the real index and entries of the
 gallery; it runs their code, so use it in a sandbox. On 2026-12-25, on Linux with
