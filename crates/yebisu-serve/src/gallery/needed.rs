@@ -212,8 +212,10 @@ fn programs(plan: &Plan, setup: &Setup, root: &Path) -> Option<Value> {
 pub(super) fn left_out(plan: &Plan) -> Vec<String> {
     let all = OF_THE_AUTHOR.iter();
     let all = all.filter(|name| json::load_dict(&plan.base.join(name)).is_some());
-    all.map(|name| format!("{name}: has what its author set in Herdr, and yours stays as it is"))
-        .collect()
+    all.map(|name| {
+        format!("{name}: has what its author set in Herdr, and does not take the place of yours")
+    })
+    .collect()
 }
 
 /// The steps that bring them. `root` has the files of the repository.

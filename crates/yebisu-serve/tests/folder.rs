@@ -400,6 +400,8 @@ fn a_key_that_only_a_script_has_is_asked_for() -> Test {
             .all(|key| all.contains(key)),
         "{all}"
     );
+    // The window starts again for what changed, and the link ends with it.
+    let mut client = host.attach()?;
     remove(&mut client, &key)?;
     assert_eq!(read(&host.app("keys.json")), mine);
     Ok(())
