@@ -115,3 +115,43 @@ fn without_the_windows_program_it_says_so() -> Test {
     );
     Ok(())
 }
+
+/// A mod's own code is run by the window. What needs Node or Bun is not, and an agent or a
+/// terminal starts that.
+#[test]
+fn a_program_in_the_folder_of_a_mod_starts_herdrs_for_the_ipad() -> Test {
+    let root = tempfile::tempdir()?;
+    let places = places(root.path());
+    let asks = "run(\"herdr-app\", [\"do\", \"a.b\"])";
+    for (name, text, is_led) in [
+        (
+            "main.js",
+            format!("import {{ run }} from \"herdr\";\n{asks}"),
+            false,
+        ),
+        (
+            "cli.js",
+            format!("import {{ run }} from \"node:child_process\";\n{asks}"),
+            true,
+        ),
+        ("lead.js", format!("#!/usr/bin/env bun\n{asks}"), true),
+        (
+            "old.js",
+            format!("const {{ run }} = require('child_process');\n{asks}"),
+            true,
+        ),
+        ("hook.mjs", asks.to_owned(), true),
+        (
+            "a.json",
+            "{\"run\": [\"herdr-app\", \"do\"]}".to_owned(),
+            false,
+        ),
+        ("README.md", "`herdr-app do a.b`".to_owned(), false),
+    ] {
+        let path = root.path().join(name);
+        write(&path, text.as_bytes())?;
+        let led = in_a_mod(&places, &path);
+        assert_eq!(led.is_some(), is_led, "{name}: {led:?}");
+    }
+    Ok(())
+}

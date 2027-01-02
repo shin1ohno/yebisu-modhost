@@ -107,6 +107,12 @@ fn what_steps_put_into_the_home_folder_leads_to_the_ipads() -> Test {
         "{:?}",
         card.facts.notes
     );
+    let is_told = |note: &String| note.starts_with("2 of its files start herdr-app. ");
+    assert!(
+        card.facts.notes.iter().any(is_told),
+        "{:?}",
+        card.facts.notes
+    );
     // The card has the line as it is written.
     let shown = card
         .facts

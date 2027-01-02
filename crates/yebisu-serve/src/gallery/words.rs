@@ -19,6 +19,7 @@ use yebisu_scene_wire::{
 use super::{
     card::FROM_THE_ENTRY,
     entry::{Findable, Look},
+    started::is_changed_in_a_mod,
 };
 
 /// Names in one sentence.
@@ -288,24 +289,35 @@ pub struct Asked {
 }
 
 /// That what is installed is not the entry's own text in every line.
-fn led(look: &Look) -> Option<String> {
+fn led(look: &Look) -> Vec<String> {
+    let of = |count: usize, verb: &str| match count {
+        1 => format!("1 of its files {verb}s"),
+        count => format!("{count} of its files {verb}"),
+    };
     let mods = look.plan.mods.values();
     let files = mods.flat_map(|of| of.files.files());
-    let files = files.map(|file| (file.path.as_path(), file.below.as_path()));
+    let files: Vec<_> = files
+        .map(|file| (file.path.as_path(), file.below.as_path()))
+        .collect();
     let beside = look.plan.beside.iter();
     let beside = beside.map(|(name, path)| (path.as_path(), Path::new(name)));
-    let all = files.chain(beside);
-    let count = all
-        .filter(|(path, below)| led_file(path, below).is_some())
-        .count();
-    let what = match count {
-        0 => return None,
-        1 => "1 of its files names".to_owned(),
-        count => format!("{count} of its files name"),
-    };
-    Some(format!(
-        "{what} the folder of the desktop app, ~/{USUAL}. Here that is ~/{IPADS}, the iPad's."
-    ))
+    let all = files.iter().copied().chain(beside);
+    let led = all.filter(|(path, below)| led_file(path, below).is_some());
+    let started = files.iter().filter(|(path, _)| is_changed_in_a_mod(path));
+    let (led, started) = (led.count(), started.count());
+    let led = (led > 0).then(|| {
+        format!(
+            "{} the folder of the desktop app, ~/{USUAL}. Here that is ~/{IPADS}, the iPad's.",
+            of(led, "name")
+        )
+    });
+    let started = (started > 0).then(|| {
+        format!(
+            "{} herdr-app. Here that is the one for the window on the iPad.",
+            of(started, "start")
+        )
+    });
+    led.into_iter().chain(started).collect()
 }
 
 pub fn facts(look: &Look, found: Findable, asked: Asked, picture: String) -> GalleryFacts {

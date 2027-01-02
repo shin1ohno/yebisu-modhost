@@ -6,9 +6,10 @@
 //! lies can change while the line stays. It starts nothing else and waits for nothing: if
 //! the window is gone, what was started finds that out by itself.
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::LazyLock};
 
 use yebisu_gallery::{
+    place::text::Pattern,
     setup::{
         quoted,
         settings::app_home::{called, changed, is_document},
@@ -20,6 +21,14 @@ use crate::{Result, places::Places};
 
 /// What makes a command more than words.
 const OPERATORS: [char; 8] = ['|', '&', ';', '<', '>', '(', '`', '\n'];
+
+/// JavaScript that Node, Bun or Deno runs.
+static FOR_NODE: LazyLock<Pattern> = LazyLock::new(|| {
+    const MODULES: &str = "node:|(?:child_process|fs|os|path)[\"'/]";
+    Pattern::new(format!(
+        r#"\A#!|\b(?:from|import|require\()\s*["'](?:{MODULES})|\bBun\.\w"#
+    ))
+});
 
 /// Writes it, and the program that stands in for Herdr's own where a text names that.
 /// Call it before anything leads there.
@@ -93,14 +102,25 @@ pub fn in_front(places: &Places, command: &str) -> String {
 
 /// The text of a script or of a word to an agent in the folder of a mod, where it starts
 /// Herdr's program: what lies there can be started from a terminal too. What only the mod
-/// itself is made of stays.
+/// itself is made of stays; the window runs that, and it has no modules of Node.
 pub fn in_a_mod(places: &Places, path: &Path) -> Option<String> {
+    with_herdr(path, &places.herdr_for_ipad().to_string_lossy())
+}
+
+/// Whether a file of a mod is another one here for that.
+pub fn is_changed_in_a_mod(path: &Path) -> bool {
+    with_herdr(path, "").is_some()
+}
+
+fn with_herdr(path: &Path, program: &str) -> Option<String> {
     let end = path.extension().and_then(|end| end.to_str());
-    if ["js", "json"].contains(&end.unwrap_or_default()) || is_document(path) {
+    if end == Some("json") || is_document(path) {
         return None;
     }
-    let herdr = places.herdr_for_ipad();
-    changed(path, &|text| called(text, &herdr.to_string_lossy()))
+    changed(path, &|text| {
+        let is_of_the_mod = end == Some("js") && !FOR_NODE.is_in(text);
+        (!is_of_the_mod).then(|| called(text, program))?
+    })
 }
 
 /// The same for a file that the session starts something by: a unit of systemd, an entry of
