@@ -299,15 +299,18 @@ impl<'a> Search<'a> {
         while let Some(below) = open.pop() {
             for (name, made, is_folder) in self.names(&home.join(&below))? {
                 let path = match below.as_str() {
-                    "" => name.clone(),
+                    "" => name,
                     below => format!("{below}/{name}"),
                 };
                 if NO_RESULT.contains(&path.as_str()) || path.starts_with(OF_PYTHON) {
                     continue;
                 }
                 // Scripts keep what was there before beside it.
-                let is_beside = |seed: &str| path != seed && path.starts_with(seed);
-                if in_app::is_leaving(&name) && SEEDS.into_iter().any(is_beside) {
+                let is_beside = |seed: &str| {
+                    let rest = path.strip_prefix(seed);
+                    rest.is_some_and(|rest| rest.starts_with(['.', '~', '-']))
+                };
+                if SEEDS.into_iter().any(is_beside) {
                     continue;
                 }
                 let real = self.places.home.join(&path);

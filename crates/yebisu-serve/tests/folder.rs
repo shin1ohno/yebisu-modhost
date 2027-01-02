@@ -231,7 +231,7 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
     let script = "set -e\n\
         # curl -O https://example.net/x\n\
         A=~/.config/herdr-app\n\
-        cp $A/programs.json $A/programs.json.bak; mkdir -p ~/.claude; echo {} > ~/.claude/settings.json.notes-backup\n\
+        cp $A/programs.json $A/programs.json.bak; mkdir -p ~/.claude; echo {} > ~/.claude/settings.json.before-notes\n\
         sed -i 's/\"programs\": {/\"programs\": {\"notes\": {\"run\": [\"notes\"]}, /' $A/programs.json\n\
         mkdir -p $A/data/notes/cache $A/tools/notes/lib $A/backgrounds $A/mods/other $A/layouts $A/backups\n\
         echo '{\"where\": \"~/.config/herdr-app/data/notes\"}' > $A/data/notes/config.json\n\

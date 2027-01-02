@@ -67,7 +67,7 @@ pub(super) struct InApp {
     pub not_taken: Vec<String>,
 }
 
-pub(super) fn is_leaving(name: &str) -> bool {
+fn is_leaving(name: &str) -> bool {
     let name = name.to_lowercase();
     let mut words = name.split(['.', '_', '-']);
     name.ends_with('~') || words.any(|word| LEAVINGS.contains(&word))

@@ -171,7 +171,8 @@ stand.
   asked for as a difference. Copies and leavings of a script (`.bak`, `tmp`, `backups` …) are no
   results. Other mods and changed layouts are not taken over, and a note names them.
 - All texts among that say where things lie here, and not where the commands had them
-  (`gallery/results.rs`).
+  (`gallery/results.rs`). Only a path to what is nowhere but in the folder of the version
+  stays: the copy of the repository that an entry runs from, or a library of a program.
 - Files beside the mods that the code looks for in Herdr's folder, such as `bin/` or a helper,
   are a step of their own (`gallery/needed.rs`).
 - A status line that documents leave open ("-- <your command>") gets the person's there, in a
