@@ -18,6 +18,18 @@ The workspace contains:
 - [`yebisu-modhost`](crates/yebisu-modhost/README.md): Linux headless prototype
   that loads copied mod bundles, drives native frames on notifications, and
   writes wire snapshots with an independent receiving-side inspector.
+- [`yebisu-serve`](crates/yebisu-serve/README.md): the resident program,
+  `yebisu-modhost serve`, and `yebisu-modhost attach`: Herdr's whole windows on the
+  iPad, and the gallery with its approvals.
+- [`yebisu-gallery`](crates/yebisu-gallery): the gallery's index, the files of its
+  entries, what their code does, where they belong in Herdr's window, installing
+  and removing.
+- [`yebisu-shim`](crates/yebisu-shim): stands in for `open`, `pbcopy`,
+  `notify-send` and the like and sends what they are asked to the iPad.
+
+[`host/`](host/README.md) has its own workspace. It builds `yebisu-window`, the
+unmodified herdr-app with its windows on the iPad, for whole gallery layouts and
+mods (docs/remote-scene.md in yebisu).
 
 See the [wire contract and API](crates/yebisu-mod-wire/README.md) for receiving
 order, protocol representations, limits and the consumer's runtime obligations.

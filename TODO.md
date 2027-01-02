@@ -11,7 +11,8 @@
     and other Actions are refused, assets and rows are not sent over the wire,
     data frames from the renderer are dropped instead of closing the
     connection, the A9 message rate is not counted, and attach hosts the copy
-    itself instead of relaying to `serve`.
+    itself. The resident `serve` exists now, but for protocol 2 only
+    (crates/yebisu-serve): it keeps Herdr's whole windows, not single copies.
   - Reason: the first four are wire-contract readings for the design owner;
     the rest need the resident serve (unit 5) or the interactive adapter.
   - First step: put the four readings to the owner against the design

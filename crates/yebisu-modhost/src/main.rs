@@ -26,12 +26,17 @@ fn main() -> Result<()> {
         println!("{}", wire_output::inspect(std::path::Path::new(&args[1]))?);
         return Ok(());
     }
+    // The resident program and everything that talks to it.
+    if yebisu_serve::knows(&args) {
+        return Ok(yebisu_serve::run(&args)?);
+    }
     if args.first().is_some_and(|command| command == "attach") {
         return attach::run(&args[1..]);
     }
     if args.len() != 4 {
         bail!(
-            "usage: yebisu-modhost <isolated-home> <output-directory> <seconds> <mod,mod,...>\n       yebisu-modhost {}\n       yebisu-modhost inspect <capture.frames>",
+            "{}\n\nThe older runner of single mods:\n       yebisu-modhost <isolated-home> <output-directory> <seconds> <mod,mod,...>\n       yebisu-modhost {}\n       yebisu-modhost inspect <capture.frames>",
+            yebisu_serve::USAGE,
             attach::USAGE
         );
     }

@@ -1,0 +1,23 @@
+# The windows of Herdr for yebisu on the iPad, kept between connections.
+# `yebisu-modhost install-service --write` puts this file, with the path of the
+# program, into ~/.config/systemd/user.
+[Unit]
+Description=yebisu-modhost, Herdr's windows for the iPad
+Documentation=https://github.com/shin1ohno/yebisu-modhost
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=@PROGRAM@ serve
+Restart=on-failure
+RestartSec=5
+# It ends its window and what mods started by itself. Herdr's core, which the
+# window may have started and in which the terminals live, must stay.
+KillMode=process
+# Herdr saves its documents first.
+TimeoutStopSec=25
+UMask=0077
+
+[Install]
+WantedBy=default.target

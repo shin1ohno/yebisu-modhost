@@ -1,0 +1,1 @@
+.{ .name = .translate_c, .version = "0.0.0", .fingerprint = 0x1c84f64510a94767, .paths = .{""}, .dependencies = .{} }

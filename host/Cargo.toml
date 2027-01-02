@@ -1,0 +1,16 @@
+# The tests and lints of the two crates below. The program itself is built in
+# herdr-app's own workspace, see build.py.
+[workspace]
+members = ["platform", "remote-window"]
+exclude = ["herdr-app", "target"]
+resolver = "2"
+
+# As in herdr-app's Cargo.toml; .cargo/config.toml replaces the rest.
+[patch.crates-io]
+gpui-pre-apple = { path = "target/source/herdr-app/vendor/gpui-pre-apple" }
+gpui-pre-linux = { path = "target/source/herdr-app/vendor/gpui-pre-linux" }
+gpui-pre-macos = { path = "target/source/herdr-app/vendor/gpui-pre-macos" }
+gpui-pre-wgpu = { path = "target/source/herdr-app/vendor/gpui-pre-wgpu" }
+gpui-pre-windows = { path = "target/source/herdr-app/vendor/gpui-pre-windows" }
+xim-ctext = { path = "target/source/herdr-app/vendor/xim-ctext" }
+zed-xim = { path = "target/source/herdr-app/vendor/zed-xim" }
