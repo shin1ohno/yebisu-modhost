@@ -1,0 +1,239 @@
+//! Files of an entry beside its mods that its code starts or reads from Herdr's folder: a
+//! folder `bin`, a helper, a library. Who copies an entry by hand copies these too. Each
+//! becomes a step, so the card names it, the approval covers it and it goes with the entry.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+use serde_json::Value;
+use yebisu_gallery::{
+    place::{Plan, files::names, text::Pattern},
+    setup::{Place, Setup, Step, Work, settings::app_home::is_document},
+    tree::{Room, Tree},
+};
+
+/// The longest text that is looked at, and all of them together.
+const MOST_BYTES: u64 = 2 << 20;
+const MOST_TEXT: usize = 64 << 20;
+/// How often what came in can ask for more.
+const MOST_ROUNDS: usize = 3;
+/// What goes its own way into Herdr's folder, never does, or is Herdr's own there.
+const OTHERS: [&str; 20] = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "docs",
+    "examples",
+    "gpui-kit.d.ts",
+    "herdr.d.ts",
+    "jsconfig.json",
+    "keys.json",
+    "layouts",
+    "mods",
+    "node_modules",
+    "package.json",
+    "programs.json",
+    "screenshots",
+    "settings.json",
+    "shared.json",
+    "target",
+    "test",
+    "tests",
+    "themes",
+];
+/// What a folder has that is an entry of its own.
+const OF_AN_ENTRY: [&str; 5] = ["RECIPE.md", "layouts", "mod.json", "mods", "recipe.md"];
+
+/// An expression for Herdr's folder, and what stands between that and a path in it.
+const FOLDER: &str = r#"(?:(?i:config\w*)["'`)}\]]*\s*[,+/]\s*["'`]?/?herdr-app|\bapp_?[hH]ome\(\)|\bHERDR_APP_HOME\b)"#;
+const BETWEEN: &str = r#"["'`})\]]*(?:/|\s*[,+/]\s*["'`]/?)"#;
+const PATH: &str = r#"([\w@.-]+(?:/[\w@.-]+)*)(?:["'`]\s*[,/]\s*["'`]([\w@.-]+))?"#;
+
+static NAMED: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(&format!("{FOLDER}{BETWEEN}{PATH}")));
+/// `const APP = process.env.HERDR_APP_HOME || …`
+static CALLED: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(&format!(
+        r"\b(\w+)\s*:?=[^=;\n][^;\n]{{0,160}}?{FOLDER}(?:[^/\w.-]|$)"
+    ))
+});
+static IN_IT: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(&format!(r"\b(\w+)\b(?:\(\))?{BETWEEN}{PATH}")));
+
+/// The paths in Herdr's folder that a text names, but for lines that are only said.
+fn paths_in(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let is_code = |line: &&str| {
+        let line = line.trim_start();
+        !["//", "#", "*", "/*", "--", "<!--"]
+            .iter()
+            .any(|start| line.starts_with(start))
+    };
+    let lines: Vec<&str> = text.lines().filter(is_code).collect();
+    let text = &lines.join("\n");
+    let mut add = |path: &str, next: Option<&str>| {
+        out.insert(path.to_owned());
+        out.extend(next.map(|next| format!("{path}/{next}")));
+    };
+    for one in NAMED.all(text) {
+        add(one.text(1), one.get(2));
+    }
+    let names: BTreeSet<&str> = CALLED.all(text).iter().map(|one| one.text(1)).collect();
+    if !names.is_empty() {
+        let all = IN_IT.all(text).into_iter();
+        for one in all.filter(|one| names.contains(one.text(1))) {
+            add(one.text(2), one.get(3));
+        }
+    }
+    out
+}
+
+/// The texts of what an entry installs, and of what its steps put into Herdr's folder.
+fn texts(plan: &Plan, setup: &Setup, root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for of in plan.mods.values() {
+        let files = of.files.files().iter();
+        out.extend(
+            files
+                .filter(|file| !is_document(&file.below))
+                .filter_map(|file| text(&file.path)),
+        );
+        out.extend(of.changed().values().map(|text| (*text).to_owned()));
+    }
+    out.extend(plan.beside.values().filter_map(|path| text(path)));
+    let values = plan
+        .layouts
+        .values()
+        .chain(plan.keys.values().flat_map(|keys| keys.values()));
+    out.extend(values.flat_map(strings));
+    for step in &setup.steps {
+        match &step.work {
+            Work::Copy {
+                from: Place::Repository(path),
+                ..
+            } => out.extend(below(&root.join(path), root)),
+            Work::Setting(setting) => out.extend(strings(&setting.value)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    match value {
+        Value::String(text) => vec![text.replace("@app@", ".config/herdr-app")],
+        Value::Array(all) => all.iter().flat_map(strings).collect(),
+        Value::Object(all) => all.values().flat_map(strings).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn text(path: &Path) -> Option<String> {
+    let about = std::fs::metadata(path).ok()?;
+    if !about.is_file() || about.len() > MOST_BYTES {
+        return None;
+    }
+    String::from_utf8(std::fs::read(path).ok()?).ok()
+}
+
+/// The texts of a file or of all in a folder.
+fn below(path: &Path, root: &Path) -> Vec<String> {
+    if !path.is_dir() {
+        return text(path).into_iter().collect();
+    }
+    let tree = Tree::list(path, root, &mut Room::default()).unwrap_or_default();
+    let files = tree.files().iter().filter(|file| !is_document(&file.below));
+    files.filter_map(|file| text(&file.path)).collect()
+}
+
+/// The steps that bring them. `root` has the files of the repository.
+pub(super) fn steps(plan: &Plan, setup: &Setup, root: &Path) -> Vec<Step> {
+    let mut folders: Vec<PathBuf> = vec![plan.base.clone()];
+    if plan.base != root {
+        folders.push(root.to_owned());
+    }
+    // What comes into Herdr's folder anyway.
+    let mut comes: BTreeSet<String> = plan.assets.keys().cloned().collect();
+    comes.extend(setup.steps.iter().filter_map(|step| match &step.work {
+        Work::Copy {
+            to: Place::App(path),
+            ..
+        } => Some(path.trim_end_matches('/').to_owned()),
+        _ => None,
+    }));
+    let has = |comes: &BTreeSet<String>, path: &str| {
+        let mut above = Path::new(path).ancestors().filter_map(Path::to_str);
+        above.any(|above| comes.contains(above))
+    };
+    let mut out = Vec::new();
+    let mut new = texts(plan, setup, root);
+    let mut length = 0;
+    for _ in 0..MOST_ROUNDS {
+        let mut named = BTreeSet::new();
+        for text in &new {
+            length += text.len();
+            if length < MOST_TEXT {
+                named.append(&mut paths_in(text));
+            }
+        }
+        new = Vec::new();
+        for path in named {
+            let path = path.trim_end_matches('/');
+            let top = path.split('/').next().unwrap_or_default();
+            let is_odd = top.starts_with('.')
+                || path.split('/').any(|part| part == "..")
+                || ["build", "bundle", "install", "setup", "uninstall"]
+                    .iter()
+                    .any(|name| path.split('.').next() == Some(name));
+            if is_odd || OTHERS.contains(&top) || is_document(Path::new(path)) || has(&comes, path)
+            {
+                continue;
+            }
+            let has_it = |folder: &&PathBuf| {
+                let is_entry = || {
+                    let mut names = OF_AN_ENTRY.iter();
+                    names.any(|name| folder.join(top).join(name).exists())
+                };
+                let path = folder.join(path);
+                // Of the whole repository only what is named to the file.
+                let is_it = path.is_file() || **folder == plan.base && path.is_dir();
+                is_it && !is_entry()
+            };
+            let Some(folder) = folders.iter().find(has_it) else {
+                continue;
+            };
+            let from = folder.join(top);
+            // A file with the same name as one that comes: only that one is missing.
+            let (from, to) = match names(&from)
+                .iter()
+                .any(|name| comes.contains(&format!("{top}/{name}")))
+            {
+                true => (folder.join(path), path),
+                false => (from, top),
+            };
+            let Ok(own) = from.strip_prefix(root) else {
+                continue;
+            };
+            new.append(&mut below(&from, root));
+            comes.insert(to.to_owned());
+            out.push(Step {
+                title: format!("Put {} at Herdr's folder/{to}", own.display()),
+                why: format!("Its code looks for {path} there."),
+                work: Work::Copy {
+                    from: Place::Repository(own.to_string_lossy().into_owned()),
+                    to: Place::App(to.to_owned()),
+                },
+            });
+        }
+        if new.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "needed_tests.rs"]
+mod tests;

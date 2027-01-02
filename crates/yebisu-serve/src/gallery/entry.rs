@@ -23,6 +23,7 @@ use yebisu_gallery::{
     tools::{Programs, Tool, wanted},
 };
 
+use super::needed;
 use crate::{Error, Result, places::Places};
 
 /// How long a list waits for a newer index when it has an old one.
@@ -240,7 +241,12 @@ impl Reader {
             .filter_map(|folder| folder.repository.as_ref())
             .collect();
         others.retain(|name, _| used.contains(name));
-        let setup = within(FIND_TIME, || setup::find(&plan, &root, &entry.repository))?;
+        let setup = within(FIND_TIME, || {
+            let mut setup = setup::find(&plan, &root, &entry.repository);
+            let needed = needed::steps(&plan, &setup, &root);
+            setup.steps.extend(needed);
+            setup
+        })?;
         let mut hash = content_hash(&plan)?;
         let steps = hash_of_steps(&setup, &entry.commit, &others);
         if !setup.steps.is_empty() {

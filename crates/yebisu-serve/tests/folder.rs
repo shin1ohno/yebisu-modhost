@@ -389,3 +389,46 @@ fn what_a_program_keeps_in_the_home_folder_is_there_and_is_not_lost() -> Test {
     }
     Ok(())
 }
+
+/// A program and a library that lie beside the mods, one of which only the other names.
+#[test]
+fn files_beside_the_mods_that_the_code_looks_for_come_too() -> Test {
+    let mut host = Host::new()?;
+    let main = "exec(`${appHome()}/bin/notes-sim`, []); exec(`${appHome()}/bin/notes-made`, [])";
+    let sim = "#!/bin/sh\n. \"${HERDR_APP_HOME:-$HOME/.config/herdr-app}/lib/notes.sh\"\n";
+    let more = [
+        ("mods/notes/main.js", main),
+        ("bin/notes-sim", sim),
+        ("lib/notes.sh", "echo lib"),
+        ("other/unused.sh", "echo no"),
+        // It brings the first one too, and makes the other.
+        (
+            "install.sh",
+            "curl -s https://127.0.0.1:1/x\nA=~/.config/herdr-app; mkdir -p $A/bin; cp bin/* $A/bin/; echo made > $A/bin/notes-made\n",
+        ),
+    ];
+    let key = entry(&mut host, "notes", RUNS, &more)?;
+    let mut client = host.attach()?;
+    client.until_text("layout main")?;
+    let before = host.app_files()?;
+    let card = install(&mut client, &key)?;
+    let files: Vec<&str> = card
+        .facts
+        .steps
+        .iter()
+        .map(|step| step.file.as_str())
+        .collect();
+    assert_eq!(files, ["", "Herdr's folder/bin", "Herdr's folder/lib"]);
+    let notes = approve(&mut client, &key, &card)?;
+    assert!(
+        !notes.iter().any(|note| note.contains("was there already")),
+        "{notes:?}"
+    );
+    assert_eq!(read(&host.app("bin/notes-made")), "made\n");
+    assert!(read(&host.app("bin/notes-sim")).contains("/.config/yebisu/herdr-app}/lib"));
+    assert!(host.app("lib/notes.sh").is_file() && !host.app("other").exists());
+    let mut client = host.attach()?;
+    remove(&mut client, &key)?;
+    assert_eq!(host.app_files()?, before);
+    Ok(())
+}

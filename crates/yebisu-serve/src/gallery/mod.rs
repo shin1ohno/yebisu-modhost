@@ -15,6 +15,7 @@ mod kept;
 mod layers;
 mod made;
 mod merge;
+mod needed;
 mod pages;
 mod pictures;
 mod placing;
