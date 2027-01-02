@@ -51,20 +51,29 @@ patterns! {
     WINDOWS = r"(?i)powershell|pwsh|\.ps1|cmd(?:\.exe)? /c";
     SMALL_SCRIPT = r"\$\(|\|\||&&|;|\|";
     IN_APP = r"~/\.config/herdr-app/";
-    WORDS = r#""[^"]*"|'[^']*'|\S+"#;
+    IN_APP_MOD = r"~/\.config/herdr-app/mods/([\w.-]+)/";
+    /// What stands for something else can have spaces.
+    WORDS = r#""[^"]*"|'[^']*'|<[^<>\s][^<>]*>(?=\s|$)|\[[^\[\]]*\](?=\s|$)|\S+"#;
+    PROMPT = r"^\s*[$%>]\s+";
     RUNNERS = r"\A(?:node|python3?|bash|sh|bun|/bin/(?:ba)?sh|-\w+|env|uv|run|deno)\z";
+    /// They start a whole command here, and not a file or a package.
+    NEEDLESS = r"\A(?:node|python3?|bash|sh|bunx?|npx|pnpx|-y|--yes|--hide-in-herdr)\z";
     ASSIGNS = r"^\w+=";
     OWN_COMMAND = r"(?i)\A[<\[](?:your|the|previous|earlier|current|old|existing|my)\b.*[>\]]\z";
     OTHERS_LINE = r"^ccstatusline|/my-status|/your-|existing-status";
-    SOME_LINE = r"status-?line(?:-command)?\.(?:sh|js|py)$";
-    TAKES_ONE = r"\A--(?:then|chain|next|prev(?:ious)?|own|wrap|exec|command|cmd|hide-in-herdr)?\z";
+    SOME_SCRIPT = r"\.(?:sh|js|mjs|cjs|ts|py|rb|pl)$";
+    IN_BRACKETS = r"\A(?:<.*>|\[.*\])\z";
+    /// The command stands after it, and it says nothing without one.
+    TAKES_ONE = r"\A--(?:then|chain|next|prev(?:ious)?|own|wrap|exec|command|cmd)?\z";
+    NOTHING_TAKEN = r"(?:\s+--(?:then|chain|next|prev(?:ious)?|own|wrap|exec|command|cmd)?)*\s*'?~own~'?";
     OF_SYSTEM = r"^/(?:usr|bin|dev)/";
     IN_A_MOD = r"(?:^|/)(mods/[\w-]+/.+)$";
     OURS = r"^(?:\.local/(?:bin|share/[\w.-]+)|bin|\.claude|\.agents|\.codex|\.pi|\.omp|\.gemini|\.config/(?:herdr-core|opencode)|\.herdr[\w-]*)(?:/|$)";
 }
 
-/// The owner's own earlier command, in a command that wraps it.
+/// The owner's own earlier command, in a command that wraps it. In quotes it is one word.
 const OWN: &str = "~own~";
+const OWN_AS_ONE: &str = "'~own~'";
 /// Folders that have another name on each host, in a command.
 const HOME: &str = "@home@";
 const APP: &str = "@app@";
@@ -217,7 +226,7 @@ pub(super) fn find(
                 }
                 let mut skip = None;
                 let mut fixed = |command: &str| {
-                    let fixed = command_of(entry, command, puts);
+                    let fixed = command_of(entry, command, kind, puts);
                     fixed.unwrap_or_else(|why| {
                         skip.get_or_insert(why);
                         command.to_owned()
@@ -267,18 +276,32 @@ fn with_commands(hooks: &Map<String, Value>, fixed: &mut dyn FnMut(&str) -> Stri
 
 /// A command of a document with the paths of this installation, or why it cannot be
 /// one.
-fn command_of(entry: &Entry<'_>, command: &str, puts: &mut Vec<Put>) -> Result<String, String> {
+fn command_of(
+    entry: &Entry<'_>,
+    command: &str,
+    kind: Kind,
+    puts: &mut Vec<Put>,
+) -> Result<String, String> {
     if WINDOWS.is_in(command) {
         return Err("for Windows".to_owned());
     }
     let hole = || "has a place to fill in".to_owned();
+    let command = &*PROMPT.replace(command, |_| String::new());
     if SMALL_SCRIPT.is_in(command) {
         // A small script of its own.
         if has_hole(command) {
             return Err(hole());
         }
-        return Ok(IN_APP.replace(command, |_| format!("{APP}/")));
+        let command = IN_APP_MOD.replace(command, |groups| {
+            let name = groups.text(1);
+            match entry.own.contains_key(name) || entry.guests.contains_key(name) {
+                true => format!("@mod:{name}@/"),
+                false => command[groups.all()].to_owned(),
+            }
+        });
+        return Ok(IN_APP.replace(&command, |_| format!("{APP}/")));
     }
+    let is_line = kind == Kind::StatusLine;
     let mut out: Vec<String> = Vec::new();
     let mut is_first = true;
     for (at, word) in WORDS.all(command).iter().enumerate() {
@@ -287,18 +310,40 @@ fn command_of(entry: &Entry<'_>, command: &str, puts: &mut Vec<Put>) -> Result<S
         let is_program = is_first && !ASSIGNS.is_in(word) && !RUNNERS.is_in(path);
         is_first = is_first && !is_program;
         let is_later = at > 0;
+        // A status line has room for one thing that only the person knows: the one that they
+        // had. What an option is given is something else.
+        let is_given = out.last();
+        let is_given = is_given.is_some_and(|last| {
+            last.starts_with('-') && !TAKES_ONE.is_in(last) && !NEEDLESS.is_in(last)
+        });
+        let is_open = || IN_BRACKETS.is_in(path) || has_hole(path);
+        let mut is_theirs = || {
+            SOME_SCRIPT.is_in(path)
+                && matches!(place_of(path), Some(Place::Home(_)))
+                && find_file(entry, path, puts).is_none()
+        };
         let is_own = OWN_COMMAND.is_in(path)
             || is_later && OTHERS_LINE.is_in(path)
-            || !is_program
-                && is_later
-                && SOME_LINE.is_in(path)
-                && out.iter().any(|word| word.contains('/'))
-                && find_file(entry, path, puts).is_none();
+            || is_line && is_later && !is_program && !is_given && (is_open() || is_theirs());
+        if is_own && out.is_empty() {
+            return Err(hole());
+        }
+        if is_own && is_line {
+            while out.len() > 1 && out.last().is_some_and(|word| NEEDLESS.is_in(word)) {
+                out.pop();
+            }
+            // As one word where the document has it so, or where an option takes it.
+            let is_one = word.starts_with(['"', '\''])
+                || out
+                    .last()
+                    .is_some_and(|last| last != "--" && TAKES_ONE.is_in(last));
+            out.push(if is_one { OWN_AS_ONE } else { OWN }.to_owned());
+            break;
+        }
         if is_own {
             while out.last().is_some_and(|word| TAKES_ONE.is_in(word)) {
                 out.pop();
             }
-            out.push(OWN.to_owned());
             continue;
         }
         let head = path.split('/').next().unwrap_or_default();
@@ -434,8 +479,8 @@ pub struct Added {
 }
 
 /// Adds a setting, whose folders are [`filled`] in, to what is there. An earlier status
-/// line keeps working beside the new one, through a script at `both`. Nothing if it is
-/// there already.
+/// line keeps working beside the new one or is started by it, through a script at `both`.
+/// Nothing if it is there already.
 pub fn add(all: &mut Map<String, Value>, kind: Kind, value: &Value, both: &str) -> Option<Added> {
     match kind {
         Kind::StatusLine => {
@@ -445,21 +490,30 @@ pub fn add(all: &mut Map<String, Value>, kind: Kind, value: &Value, both: &str) 
                 .cloned();
             let had = before.as_ref().and_then(|line| json::text(line, "command"));
             let new = json::text(value, "command")?;
-            let start = new.split(" ~own~").next().unwrap_or_default();
-            if had.is_some_and(|had| had.contains(start) || had.contains(both)) {
+            let alone = alone(new);
+            if had.is_some_and(|had| had.contains(&*alone) || had.contains(both)) {
                 return None;
             }
             let mut script = None;
-            let command = if new.contains(OWN) {
-                let own: String = had.map(quoted).unwrap_or_default();
-                strip(&new.replace(OWN, &own)).to_owned()
-            } else if let Some(had) = had {
-                script = Some(format!(
-                    "#!/bin/sh\n# Claude Code knows one status line. This one hands its input to both.\nin=$(cat)\nprintf '%s' \"$in\" | {{ {had}\n}}\nprintf '%s' \"$in\" | {{ {new}\n}}\n"
-                ));
-                format!("sh {}", quoted(both))
-            } else {
-                new.to_owned()
+            let run = format!("sh {}", quoted(both));
+            let command = match had {
+                None => alone,
+                Some(had) if new.contains(OWN) => {
+                    // Some commands want one word and some want several, so the line of
+                    // the person, which can be anything, stands in a script. It is not
+                    // about the iPad's window.
+                    script = Some(format!(
+                        "#!/bin/sh\n# The status line that was there before. The one of an entry starts it.\nunset HERDR_APP_HOME\n{had}\n"
+                    ));
+                    let as_one = new.replace(OWN_AS_ONE, &quoted(&run));
+                    as_one.replace(OWN, &run)
+                }
+                Some(had) => {
+                    script = Some(format!(
+                        "#!/bin/sh\n# Claude Code knows one status line. This one hands its input to both.\nin=$(cat)\nprintf '%s' \"$in\" | {{ {had}\n}}\nprintf '%s' \"$in\" | {{ {new}\n}}\n"
+                    ));
+                    run
+                }
             };
             let mut value = value.clone();
             value["command"] = command.into();
@@ -482,8 +536,7 @@ pub fn add(all: &mut Map<String, Value>, kind: Kind, value: &Value, both: &str) 
                 let new = groups.cloned().map(|mut group| {
                     for hook in group["hooks"].as_array_mut().into_iter().flatten() {
                         let command = json::text(hook, "command").unwrap_or_default();
-                        let command = strip(&command.replace(OWN, "")).to_owned();
-                        hook["command"] = command.into();
+                        hook["command"] = alone(command).into();
                     }
                     group
                 });
@@ -508,6 +561,11 @@ pub fn add(all: &mut Map<String, Value>, kind: Kind, value: &Value, both: &str) 
             })
         }
     }
+}
+
+/// A command that wraps another one, without that.
+fn alone(command: &str) -> String {
+    strip(&NOTHING_TAKEN.replace(command, |_| String::new())).to_owned()
 }
 
 /// The line before ours, with what somebody else set in ours since.
@@ -588,3 +646,7 @@ pub fn take_out(all: &mut Map<String, Value>, kind: Kind, added: &Added) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "settings/line_tests.rs"]
+mod tests;
