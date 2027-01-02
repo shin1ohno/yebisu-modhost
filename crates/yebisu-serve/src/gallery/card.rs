@@ -23,7 +23,7 @@ use super::{
     before::{self, Before, Files},
     difference::difference,
     entry::Look,
-    journal::{Journal, both_of, hash, settled_text, text_there},
+    journal::{Journal, both_of, settled_text, text_there},
     layers::{Layer, What},
     made::is_same_file,
     merge::merged,
@@ -142,22 +142,18 @@ fn id_of_script(path: &Path, [seen, made]: [&str; 2], old: &str) -> (Option<Stri
     }
 }
 
-/// The name of a change that an entry has in place, where somebody was asked for it.
-fn id_in_place(layer: &Layer) -> Option<String> {
-    let before = || fs::read_to_string(layer.before.as_ref()?).ok();
+/// The name of a change that an entry has in place, as it would be asked for now. `text`
+/// is the file with it, and `person` are the files without the entry.
+fn id_in_place(person: &Without, layer: &Layer, text: &str) -> Option<String> {
+    let old = || person.text(&layer.path).ok()?;
     match &layer.what {
         What::Setting { kind, value, .. } => Some(id_of_setting(&layer.path, *kind, value)),
         What::Script { seen, made } => {
             let texts = [seen, made].map(|path| fs::read_to_string(path).unwrap_or_default());
             let texts = texts.each_ref().map(String::as_str);
-            Some(id_of_script(&layer.path, texts, &before()?).1)
+            Some(id_of_script(&layer.path, texts, &old()?).1)
         }
-        What::Whole => {
-            let now = text_there(&layer.real()).ok()??;
-            let before = before()?;
-            let is_there = hash(now.as_bytes()) == layer.hash;
-            is_there.then(|| id_of_copy(&layer.path, &before, &now))
-        }
+        What::Whole => Some(id_of_copy(&layer.path, &old()?, text)),
     }
 }
 
@@ -182,10 +178,17 @@ impl Setups {
     /// below them by now: another entry that comes or goes changes that, and no question
     /// more is needed for what is there already.
     pub fn standing(&self, key: &str) -> BTreeSet<String> {
-        let Ok(journal) = Journal::open(&self.folder(key)) else {
+        let folder = self.folder(key);
+        let Ok(journal) = Journal::open(&folder) else {
             return BTreeSet::new();
         };
-        journal.files().filter_map(id_in_place).collect()
+        let person = Without::new(&folder);
+        let all = journal.files();
+        let all = all.filter_map(|layer| {
+            let text = journal.text_of(layer)?;
+            id_in_place(&person, layer, &text)
+        });
+        all.collect()
     }
 
     /// The changes to files that the person has, as an installation would make them now.
@@ -385,7 +388,12 @@ impl Setups {
                     return true;
                 };
                 if !from.path.is_dir() {
-                    return is_same_file(&from.path, &path);
+                    let is_it = |layer: &&Layer| layer.path == path && layer.what == What::Whole;
+                    return is_same_file(&from.path, &path)
+                        || own
+                            .files()
+                            .find(is_it)
+                            .is_some_and(|one| own.text_of(one).is_some());
                 }
                 let copy = own_copy(built, to).unwrap_or_default();
                 let mut links = own
@@ -396,12 +404,35 @@ impl Setups {
             Work::Setting(setting) => {
                 let path = self.places.home.join(setting.agent.file());
                 let value = self.filled(setting, look);
+                let is_it = |layer: &&Layer| {
+                    let of = match &layer.what {
+                        What::Setting { kind, value, .. } => Some((kind, value)),
+                        _ => None,
+                    };
+                    layer.path == path && of == Some((&setting.kind, &value))
+                };
+                if let Some(layer) = own.files().find(is_it) {
+                    return own.text_of(layer).is_some();
+                }
+                // It was there before the entry, which then put nothing there.
                 text_there(&path).is_ok_and(|now| {
                     let settled = settled_text(now, setting.kind, &value, &own.both());
                     matches!(settled, Ok(None))
                 })
             }
         }
+    }
+
+    /// The same for what a script made of a file of the person.
+    fn is_made(&self, own: &Journal, built: &Path, path: &Path) -> bool {
+        let is_it =
+            |layer: &&Layer| layer.path == path && matches!(layer.what, What::Script { .. });
+        if let Some(layer) = own.files().find(is_it) {
+            return own.text_of(layer).is_some();
+        }
+        let below = path.strip_prefix(&self.places.home).unwrap_or(path);
+        let now = self.changed(&Without::nothing(), built, &below.to_string_lossy());
+        matches!(now, Ok(None))
     }
 
     /// The steps for the person, with their state: what lies there now, and what is
@@ -491,12 +522,9 @@ impl Setups {
         let scripts = pending.iter().filter(|one| one.is_of_script());
         // One that was allowed is made with the rest, and is told in the notes then.
         let scripts = scripts.filter(|one| {
-            let path = one
-                .path
-                .strip_prefix(&self.places.home)
-                .unwrap_or(&one.path);
-            let now = self.changed(&Without::nothing(), &built, &path.to_string_lossy());
-            !is_same || new.contains(&one.id) || !matches!(now, Ok(None))
+            let own = own.as_ref();
+            let is_made = || own.is_some_and(|own| self.is_made(own, &built, &one.path));
+            !is_same || new.contains(&one.id) || !is_made()
         });
         steps.extend(scripts.map(|one| GalleryStep {
             title: "Change a file of yours as its script asks".to_owned(),

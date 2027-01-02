@@ -217,6 +217,112 @@ fn what_is_in_place_is_not_asked_for_again() -> Test {
     Ok(())
 }
 
+/// Each of two entries puts its status line around the one that is there, and so does a
+/// script. The one that is within another one is there all the same.
+#[test]
+fn a_status_line_within_another_one_is_in_place() -> Test {
+    let mut host = Host::new()?;
+    let settings = host.path("home/.claude/settings.json");
+    let line = |command: &str| json!({"statusLine": {"type": "command", "command": command}});
+    put(&settings, &format!("{:#}\n", line("echo mine")))?;
+    let script = format!(
+        "{LOADS}sed -i.old 's/echo mine/echo mine; echo script/' ~/.claude/settings.json\n"
+    );
+    let scripted = entry(&mut host, "scripted", RUNS, &[("install.sh", &script)])?;
+    let one = entry(&mut host, "one", &adds(&line("echo one")), &[])?;
+    let two = entry(&mut host, "two", &adds(&line("echo two")), &[])?;
+    let mut client = host.attach()?;
+    bring(&mut client, &scripted)?;
+    let card = install(&mut client, &scripted)?;
+    approve(&mut client, &scripted, &card)?;
+    let mut client = host.attach()?;
+    for key in [&one, &two] {
+        bring(&mut client, key)?;
+    }
+    for key in [&scripted, &one, &two] {
+        let facts = details(&mut client, key)?;
+        let is_done = |step: &GalleryStep| step.state == GalleryStepState::Done;
+        assert!(
+            facts.approved && facts.steps.iter().all(is_done),
+            "{:?}",
+            facts.steps
+        );
+    }
+    // Once the person has a line of their own again, none of them is.
+    put(&settings, &format!("{:#}\n", line("echo other")))?;
+    for (key, state) in [
+        (&one, GalleryStepState::Waiting),
+        (&two, GalleryStepState::Waiting),
+    ] {
+        let facts = details(&mut client, key)?;
+        assert_eq!(step(&facts, SETTINGS)?.state, state);
+    }
+    Ok(())
+}
+
+/// A file that a step put there is in place below the line that a script of the entry adds.
+/// Another entry adds one too: to write the file again would take that away, so it is asked.
+#[test]
+fn a_file_below_added_lines_is_in_place() -> Test {
+    for has_notes in [false, true] {
+        let mut host = Host::new()?;
+        let notes_of = host.path("home/.claude/CLAUDE.md");
+        put(&host.path("home/.claude/mine"), "x")?;
+        if has_notes {
+            put(&notes_of, "mine\n")?;
+        }
+        let publish = |host: &mut Host, name: &str, recipe: &str| {
+            let script = format!("{LOADS}echo {name} >> ~/.claude/CLAUDE.md\n");
+            let recipe = format!("{RUNS}\n{recipe}");
+            let files = [("install.sh", script.as_str()), ("C.md", "whole\n")];
+            entry(host, name, &recipe, &files)
+        };
+        let copies = "```sh\ncp C.md ~/.claude/CLAUDE.md\n```\n";
+        let one = publish(&mut host, "one", copies)?;
+        let two = publish(&mut host, "two", "")?;
+        let mut client = host.attach()?;
+        // What a script wants of a file that was there comes with the second yes.
+        let all_of = |host: &mut Host, mut client: Client, key: &str| -> Test<Client> {
+            bring(&mut client, key)?;
+            if let Ok(card) = install(&mut client, key) {
+                approve(&mut client, key, &card)?;
+            }
+            host.attach()
+        };
+        client = all_of(&mut host, client, &one)?;
+        let facts = details(&mut client, &one)?;
+        let is_done = |step: &GalleryStep| step.state == GalleryStepState::Done;
+        assert!(facts.approved, "{:?}", facts.steps);
+        assert!(facts.steps.iter().all(is_done), "{:?}", facts.steps);
+        let text = read(&notes_of);
+        assert!(text.starts_with("whole\n"), "{text}");
+        (client, _) = again(&mut host, client, &one)?;
+        assert_eq!(read(&notes_of), text);
+
+        client = all_of(&mut host, client, &two)?;
+        let text = read(&notes_of);
+        assert!(
+            text.starts_with("whole\n") && text.ends_with("two\n"),
+            "{text}"
+        );
+        let facts = details(&mut client, &two)?;
+        assert!(facts.steps.iter().all(is_done), "{:?}", facts.steps);
+        let card = install(&mut client, &one)?;
+        let asks = step(&card.facts, "~/.claude/CLAUDE.md")?;
+        assert_eq!(asks.state, GalleryStepState::Asks, "{asks:?}");
+        assert!(asks.difference.contains("-two"), "{asks:?}");
+        assert_eq!(read(&notes_of), text);
+
+        for key in [&one, &two] {
+            remove(&mut client, key)?;
+            client = host.attach()?;
+        }
+        assert_eq!(notes_of.exists(), has_notes);
+        assert!(!has_notes || read(&notes_of) == "mine\n");
+    }
+    Ok(())
+}
+
 /// Two entries have a mod of one name. The second one gets another one, and that stands on
 /// its card, in the settings and on the card of each update.
 #[test]

@@ -219,18 +219,75 @@ pub(super) fn without(now: Option<Vec<u8>>, mut layers: Vec<Of<'_>>) -> Option<V
     file
 }
 
+/// A layer of another entry, by the place of its journal, with the file as it was with it.
+type Lifted = (usize, Layer, Option<Vec<u8>>);
+
+/// The layers on this one in these journals, the last first.
+fn later<'a>(
+    layer: &Layer,
+    all: impl Iterator<Item = (usize, &'a Journal)>,
+) -> Vec<(usize, Layer)> {
+    let path = layer.real();
+    let mut later = Vec::new();
+    for (at, journal) in all {
+        let on_it = journal.files();
+        let on_it = on_it.filter(|one| one.order > layer.order && one.real() == path);
+        later.extend(on_it.map(|one| (at, one.clone())));
+    }
+    later.sort_by_key(|(_, one)| Reverse(one.order));
+    later
+}
+
+/// The file without them. One that somebody wrote over stays.
+fn lift(
+    mut file: Option<Vec<u8>>,
+    later: Vec<(usize, Layer)>,
+) -> Result<(Option<Vec<u8>>, Vec<Lifted>)> {
+    let mut lifted = Vec::new();
+    for (at, one) in later {
+        if let Taken::To(below) = one.off(file.as_deref())? {
+            lifted.push((at, one, std::mem::replace(&mut file, below)));
+        }
+    }
+    Ok((file, lifted))
+}
+
 impl Journal {
+    /// The file as this layer made it, if that is still there. What was added to it later
+    /// is looked through, but for what another entry added to a file that is as a whole of
+    /// this one: to write that again would take it away.
+    pub(super) fn text_of(&self, layer: &Layer) -> Option<String> {
+        const OWN: usize = usize::MAX;
+        let others = self.others();
+        let all = others.iter().enumerate();
+        let later = later(layer, all.chain([(OWN, self)]));
+        let is_whole = layer.what == What::Whole;
+        let mut over = later.iter();
+        if over.any(|(of, one)| one.what == What::Whole || is_whole && *of != OWN) {
+            return None;
+        }
+        let now = there(&layer.real()).ok()??;
+        let (file, _) = lift(Some(now), later).ok()?;
+        let file = text(Some(&file?))?;
+        let is_there = match &layer.what {
+            What::Whole => hash(file.as_bytes()) == layer.hash,
+            What::Script { seen, made } => {
+                let texts = [seen, made].map(|path| fs::read_to_string(path).unwrap_or_default());
+                matches!(merged(&texts[0], &texts[1], &file), Ok(None))
+            }
+            What::Setting { kind, value, .. } => {
+                let settled = settled_text(Some(file.clone()), *kind, value, &self.both());
+                matches!(settled, Ok(None))
+            }
+        };
+        is_there.then_some(file)
+    }
+
     /// Takes one change out of its file, whatever other entries did to that since.
     pub(super) fn take_off(&self, layer: &Layer) -> Result<Off> {
         let path = layer.real();
         let mut others = self.others();
-        let mut later = Vec::new();
-        for (at, other) in others.iter_mut().enumerate() {
-            let all = other.layers().map(|one| one.clone());
-            let all = all.filter(|one| one.order > layer.order && one.real() == path);
-            later.extend(all.map(|one| (at, one)));
-        }
-        later.sort_by_key(|(_, one)| Reverse(one.order));
+        let later = later(layer, others.iter().enumerate());
         let now = match there(&path) {
             Ok(now) => now,
             // One that is too large to be changed came where nothing was.
@@ -251,13 +308,7 @@ impl Journal {
                 has_line: false,
             });
         }
-        let mut file = now.clone();
-        let mut lifted = Vec::new();
-        for (at, one) in later {
-            if let Taken::To(below) = one.off(file.as_deref())? {
-                lifted.push((at, one, std::mem::replace(&mut file, below)));
-            }
-        }
+        let (file, lifted) = lift(now.clone(), later)?;
         let has_line = layer.has_line(file.as_deref());
         let Taken::To(mut file) = layer.off(file.as_deref())? else {
             return Ok(Off {
