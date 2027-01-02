@@ -38,12 +38,43 @@ windows shall run before the first connection after a login.
 
 | Where | What |
 | -- | -- |
-| `~/.local/state/yebisu-modhost` (mode 0700) | the sockets, `window/herdr-app` where the parts have only `yebisu-window`, `serve.log`, `window.log`, the index, `commits/` with the files of entries by commit, `gallery.json` with what is approved and installed, `tries.json`, `setups/` with a folder for each entry that has steps, `programs/` with links to the programs they made |
-| `~/.config/herdr-app-ipad` | Herdr's app home for the iPad, apart from the desktop app's `herdr-app`. Its first `settings.json` turns updates and telemetry off, and its `shared.json` skips the welcome |
+| `~/.local/state/yebisu-modhost` (mode 0700) | the sockets, `window/herdr-app` where the parts have only `yebisu-window`, `serve.log`, `window.log`, the index, `commits/` with the files of entries by commit, `gallery.json` with what is approved and installed, `tries.json`, `setups/` with a folder for each entry that has steps, `programs/` with links to the programs they made, `for-ipad` and `ipad/herdr-app`, see "Herdr's folder" |
+| `~/.config/yebisu/herdr-app` | Herdr's app home for the iPad, apart from the desktop app's `~/.config/herdr-app`, on every host. Its first `settings.json` turns updates and telemetry off, and its `shared.json` skips the welcome |
 
 It lies below the home folder because mods may only read files there. The spaces and
 terminals are those of the person's own core, shared with the desktop app.
 `YEBISU_MODHOST_HOME` and `YEBISU_APP_HOME` move the two folders, for tests.
+
+## Herdr's folder
+
+The iPad has a folder of its own also where there is no desktop app, so that everything is
+the same everywhere. Its last name is the usual one, because code tells a core by it. Most
+mods ask Herdr for its folder and find this one. For the others the host sees to it:
+
+- **Texts.** In what an entry installs and in what its steps put into the person's folders,
+  every path to `~/.config/herdr-app` leads to the iPad's folder, in whatever way it is put
+  together (`yebisu_gallery::setup::settings::app_home`). Three things stay: what is said about
+  another computer (`on: machine`, `--on`, `ssh`), because the folder there is the usual one; the
+  usual place beside the iPad's in a list of places, as a guard has it or who looks for a
+  file; and documents for people (README, RECIPE, CHANGELOG, licences, `docs/`). What the
+  person had in a file before keeps its paths, and so does a command of theirs that a new one
+  starts.
+- **What a terminal or an agent starts.** There `HERDR_APP_HOME` is the desktop's or is not
+  set, and without the desktop app no shell finds `herdr-app`. So `for-ipad` stands in
+  front of each command in an agent's settings that is about something of the entry, and a
+  program in `~/.local/bin` that has to do with Herdr is a small script that starts the
+  entry's through it. `for-ipad` sets `HERDR_APP_HOME` and puts the window's program last on
+  the `PATH`; `serve` writes it anew at every start. In texts of the home folder, a skill for
+  example, `ipad/herdr-app` takes the place of `herdr-app` where that is started. All of it is
+  on the card as it is written. It works while `serve` does not run: `herdr-app` then says
+  that there is no window.
+- **The home folder of the steps** has the iPad's folder at the same path, and the usual path
+  leads there.
+
+Three things are not caught. Code that goes by `XDG_CONFIG_HOME` looks below that, also where
+it is another folder than `~/.config`. A program that was built with the usual path in it
+finds the iPad's folder only if it looks at `HERDR_APP_HOME` too. And code that goes two
+folders up from Herdr's to find the home folder ends in `~/.config`.
 
 ## The window
 
@@ -127,9 +158,24 @@ stand.
 - A step that failed is told and the entry comes in without it. `install` tries the failed
   ones again, never those that worked.
 - What the commands made for the user stays in `home`, and `gallery/made.rs` looks for it.
-  Mods get what belongs into their
-  folders, `programs` gets links to programs, and only what the mods look for in the real
-  home folder is linked or written there.
+  Mods get what belongs into their folders, `programs` gets links to programs, and what was
+  left in the home folder is linked or written there. `~/.local/bin` gets the programs that
+  the mods look for there, that talk to Herdr, or that something in the home folder names.
+  What programs write to, in `~/.config`, `~/.local/share` and `~/.local/state`, comes as files
+  and not as links as long as it is not much, so that nothing written there is lost with a
+  version.
+- What they wrote into Herdr's folder beside the mods (`gallery/in_app.rs`) is taken over in the
+  same way: data, tools, backgrounds, lists of programs. Its folders are real ones, and files up
+  to 1 MB are files, because Herdr and the mods write there. Commands find copies of the JSON
+  files there, of the layouts and of the themes, and a change to one that the person has is
+  asked for as a difference. Copies and leavings of a script (`.bak`, `tmp`, `backups` …) are no
+  results. Other mods and changed layouts are not taken over, and a note names them.
+- All texts among that say where things lie here, and not where the commands had them
+  (`gallery/results.rs`).
+- Files beside the mods that the code looks for in Herdr's folder, such as `bin/` or a helper,
+  are a step of their own (`gallery/needed.rs`).
+- A status line that documents leave open ("-- <your command>") gets the person's there, in a
+  script, and nothing if they have none.
 - A file of the person that would change is shown as a difference, and is changed only
   after an approval of that difference. It is kept in `backup`, and comes back with `stop`
   and `remove` as it was; what somebody else changed in it meanwhile is kept and told.
@@ -168,6 +214,7 @@ crashes, `tests/gallery.rs` approval, updates, stopping, removing and work witho
 network, `tests/setup.rs` setup steps, `tests/untrusted.rs` entries that mean harm,
 `tests/update.rs` the card of an update, `tests/whole.rs` updates that fail or are cut,
 `tests/again.rs` the state of each step, `tests/kept.rs` what is kept for the person,
+`tests/folder.rs` the iPad's folder and what comes into it,
 `tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
 
 `examples/drive.rs` does it with the real window, the real index and entries of the
