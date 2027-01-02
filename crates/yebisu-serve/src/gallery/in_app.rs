@@ -21,6 +21,7 @@ use yebisu_gallery::{
 use super::{
     journal::{parsed, text_there, written},
     made::{APP, Left, Search, is_same_file, leads_to_entry},
+    made_keys::changed,
     without::Without,
     words::names,
 };
@@ -58,6 +59,8 @@ pub(super) struct InApp {
     pub not_taken: Vec<String>,
     /// The same only by their names.
     leavings: Vec<String>,
+    /// Mods that the steps made and that are no part of the entry.
+    others: BTreeSet<String>,
 }
 
 fn is_leaving(name: &str) -> bool {
@@ -102,6 +105,10 @@ impl Search<'_> {
         let app = home.join(APP);
         let mut out = InApp::default();
         let comes = self.planned();
+        // What else is not taken over depends on these.
+        if app.join("mods").is_dir() {
+            self.mods(&app.join("mods"), &mut out)?;
+        }
         let mut open = vec![String::new()];
         while let Some(below) = open.pop() {
             for (name, made, is_folder) in self.names(&app.join(&below))? {
@@ -109,15 +116,12 @@ impl Search<'_> {
                     "" => name.clone(),
                     below => format!("{below}/{name}"),
                 };
-                if OURS.contains(&path.as_str()) || comes.contains(&path) || self.is_copy(&made) {
+                let is_known = OURS.contains(&path.as_str()) || path == "mods";
+                if is_known || comes.contains(&path) || self.is_copy(&made) {
                     continue;
                 }
                 if is_leaving(&name) {
                     out.leavings.push(path);
-                    continue;
-                }
-                if path == "mods" {
-                    self.mods(&made, &mut out)?;
                     continue;
                 }
                 if is_folder && self.is_open(&path, &made, person)? {
@@ -182,7 +186,7 @@ impl Search<'_> {
             let lacks = lacks.unwrap_or_default();
             if !lacks.is_empty() {
                 out.not_taken.push(format!(
-                    "{path}, because it shows {}, which does not come with this entry",
+                    "{path}, because it shows mods that do not come with this entry: {}",
                     names(&lacks)
                 ));
                 return Ok(());
@@ -196,7 +200,7 @@ impl Search<'_> {
             }
             return Ok(());
         }
-        if path == "keys.json" && !self.look.plan.keys.is_empty() && !self.has_keys(&seen, made)? {
+        if path == "keys.json" && !self.has_keys(&seen, made, out)? {
             return Ok(());
         }
         if is_there && person.has_same(&real, &made.to_owned().into()) {
@@ -225,37 +229,32 @@ impl Search<'_> {
         all.into_iter().map(str::to_owned).collect()
     }
 
-    /// Whether a script made more of the keys than the file of the entry has. Those of that
-    /// are in already, as far as they were free, so they go from what the script made.
-    fn has_keys(&self, seen: &Path, made: &Path) -> Result<bool> {
+    /// Whether a script made more of the keys than what comes with the entry anyway. Only
+    /// that stays in what it made.
+    fn has_keys(&self, seen: &Path, made: &Path, out: &mut InApp) -> Result<bool> {
         let Some(text) = text_there(made).ok().flatten() else {
             return Ok(false);
         };
-        let Ok(mut all) = parsed(&text) else {
+        let Ok(now) = parsed(&text) else {
             return Ok(true);
         };
         let seen = text_there(seen).ok().flatten();
         let seen = seen.and_then(|seen| parsed(&seen).ok()).unwrap_or_default();
-        for (section, own) in &self.look.plan.keys {
-            let had = seen.get(section).and_then(Value::as_object);
-            let Some(Value::Object(now)) = all.get_mut(section) else {
-                continue;
-            };
-            for key in own.keys() {
-                match had.and_then(|had| had.get(key)) {
-                    Some(old) => drop(now.insert(key.clone(), old.clone())),
-                    None => drop(now.shift_remove(key)),
-                }
-            }
-            if now.is_empty() && had.is_none() {
-                all.shift_remove(section);
-            }
+        let own = &self.look.plan.keys;
+        let is_own =
+            |section: &str, key: &str| own.get(section).is_some_and(|keys| keys.contains_key(key));
+        let keys = changed(&seen, &now, &is_own, &out.others);
+        if !keys.without.is_empty() {
+            let of: Vec<String> = keys.without.into_iter().collect();
+            out.not_taken.push(format!(
+                "keys of {}, because these would do nothing without the mod",
+                names(&of)
+            ));
         }
-        let is_more = all != seen;
-        if is_more {
-            yebisu_gallery::write(made, written(&all, &text)?.as_bytes())?;
+        if keys.all != now {
+            yebisu_gallery::write(made, written(&keys.all, &text)?.as_bytes())?;
         }
-        Ok(is_more)
+        Ok(keys.all != seen)
     }
 
     /// Whether it is a copy of a file that the steps got, as scripts keep one.
@@ -287,6 +286,7 @@ impl Search<'_> {
             if is_folder && !made.join("main.js").is_file() && !made.join("mod.json").is_file() {
                 continue;
             }
+            out.others.insert(name.clone());
             out.not_taken.push(match is_folder {
                 true => format!("mods/{name}, because that mod is no part of this entry"),
                 false => format!("mods/{name}, because no mod of this entry needs it"),

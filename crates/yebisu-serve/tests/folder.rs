@@ -277,7 +277,13 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
         "{notes:?}"
     );
     assert!(
-        told(&notes, &["layouts/notes-other.json", "it shows other"]),
+        told(
+            &notes,
+            &[
+                "layouts/notes-other.json",
+                "do not come with this entry: other"
+            ]
+        ),
         "{notes:?}"
     );
     assert!(
@@ -372,7 +378,8 @@ fn a_key_that_only_a_script_has_is_asked_for() -> Test {
     let script = "mkdir -p ~/.claude/notes\n\
         K=~/.config/herdr-app/keys.json\n\
         edit() { sed \"$1\" \"$2\" > \"$2.new\"; mv \"$2.new\" \"$2\"; }\n\
-        edit 's/\"global\": {/\"global\": {\"alt-n\": \"mod.open:notes\", \"alt-m\": \"notes.more\", /' $K\n";
+        edit 's/\"global\": {/\"global\": {\"alt-n\": \"mod.open:notes\", \"alt-m\": \"notes.more\", \"alt-o\": \"other.open\", /' $K\n\
+        mkdir ${K%/*}/mods/other; echo 1 > ${K%/*}/mods/other/main.js\n";
     let keys = "{\"global\": {\"alt-n\": \"mod.open:notes\"}}";
     let more = [("install.sh", script), ("keys.json", keys)];
     let key = entry(&mut host, "notes", RUNS, &more)?;
@@ -385,13 +392,20 @@ fn a_key_that_only_a_script_has_is_asked_for() -> Test {
         notes.iter().any(|note| note.contains("wants to change")),
         "{notes:?}"
     );
+    // One of a mod that does not come would do nothing.
+    assert!(
+        notes.iter().any(|note| note.contains(": keys of other, ")),
+        "{notes:?}"
+    );
     let all = read(&host.app("keys.json"));
     assert!(all.contains("alt-n") && !all.contains("alt-m"), "{all}");
     let card = install(&mut client, &key)?;
     let step = card.facts.steps.iter().find(|step| !step.file.is_empty());
     let shown = &step.ok_or("the change is not shown")?.difference;
     assert!(
-        shown.contains("+    \"alt-m\": \"notes.more\"") && !shown.contains("-    \"alt-x"),
+        shown.contains("+    \"alt-m\": \"notes.more\"")
+            && !shown.contains("-    \"alt-x")
+            && !shown.contains("alt-o"),
         "{shown}"
     );
     approve(&mut client, &key, &card)?;
