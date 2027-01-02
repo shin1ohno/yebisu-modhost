@@ -2,23 +2,27 @@
 //! backgrounds, a list of programs. It is taken over as what they left in the home folder
 //! is, with one difference: Herdr and the mods write there all the time, so folders are real
 //! ones and files are files, as far as they are not large. What is not taken over is named,
-//! but for copies and leavings that are no result.
+//! but for copies of what was there.
 
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
+use serde_json::Value;
 use yebisu_gallery::{
-    place::json,
+    place::{json, layout, text::Pattern},
     setup::{Place, Work, settings::app_home::USUAL},
     tree::{Room, Tree},
 };
 
 use super::{
+    journal::{parsed, text_there, written},
     made::{APP, Left, Search, is_same_file, leads_to_entry},
     without::Without,
+    words::names,
 };
 use crate::Result;
 
@@ -36,28 +40,15 @@ const OURS: [&str; 5] = [
     "installed.json",
     "mods-stopped",
 ];
-/// Words in the names of what a script only needs while it runs, or keeps for itself.
-const LEAVINGS: [&str; 19] = [
-    "backup",
-    "backups",
-    "bak",
-    "download",
-    "downloads",
-    "lock",
-    "log",
-    "old",
-    "orig",
-    "part",
-    "pid",
-    "rej",
-    "sock",
-    "stage",
-    "staging",
-    "swp",
-    "temp",
-    "temporary",
-    "tmp",
-];
+/// What a script only needs while it runs, or keeps for itself, ends in such a word, maybe
+/// with a time after it. Many pictures and programs only have one of them in their names.
+static LEAVING: LazyLock<Pattern> = LazyLock::new(|| {
+    const WORDS: &str = "backups?|bak|downloads?|lock|log|old|orig|part|pid|rej|sock|stage|staging|swp|temp|temporary|tmp";
+    const TIME: &str = r"[._-]?\d[\dtz:._-]*";
+    Pattern::new(format!(
+        r"~$|(?:^|[._-])(?:{WORDS})(?:{TIME})?$|^\.?(?:backups?|temp|tmp)[_-][^.]*$|^\.?tmp\.[^.]{{6,}}$"
+    ))
+});
 
 /// Everything that was found in Herdr's folder.
 #[derive(Default)]
@@ -65,12 +56,12 @@ pub(super) struct InApp {
     pub left: Vec<Left>,
     /// What is not taken over, in words for the person.
     pub not_taken: Vec<String>,
+    /// The same only by their names.
+    leavings: Vec<String>,
 }
 
 fn is_leaving(name: &str) -> bool {
-    let name = name.to_lowercase();
-    let mut words = name.split(['.', '_', '-']);
-    name.ends_with('~') || words.any(|word| LEAVINGS.contains(&word))
+    LEAVING.is_in(&name.to_lowercase())
 }
 
 /// Whether the mods have what they save in this folder, which is one below `data`.
@@ -118,7 +109,11 @@ impl Search<'_> {
                     "" => name.clone(),
                     below => format!("{below}/{name}"),
                 };
-                if OURS.contains(&path.as_str()) || is_leaving(&name) || comes.contains(&path) {
+                if OURS.contains(&path.as_str()) || comes.contains(&path) || self.is_copy(&made) {
+                    continue;
+                }
+                if is_leaving(&name) {
+                    out.leavings.push(path);
                     continue;
                 }
                 if path == "mods" {
@@ -132,8 +127,15 @@ impl Search<'_> {
                 if is_folder && !self.has_file(&made)? {
                     continue;
                 }
-                self.one(&path, &made, person, &mut out);
+                self.one(&path, &made, person, &mut out)?;
             }
+        }
+        if !out.leavings.is_empty() {
+            out.leavings.sort();
+            out.not_taken.push(format!(
+                "{}, because these are names of backups and temporary files",
+                names(&out.leavings)
+            ));
         }
         Ok(out)
     }
@@ -154,13 +156,10 @@ impl Search<'_> {
     }
 
     /// One file, or a folder that comes as a whole.
-    fn one(&self, path: &str, made: &Path, person: &Without, out: &mut InApp) {
+    fn one(&self, path: &str, made: &Path, person: &Without, out: &mut InApp) -> Result<()> {
         let real = self.places.app.join(path);
         let full = format!("{APP}/{path}");
         let seen = self.folder.join("seen").join(&full);
-        if seen.is_file() && is_same_file(&seen, made) || self.is_copy(made) {
-            return;
-        }
         let stem = |folder: &str| {
             let name = path.strip_prefix(folder)?.strip_prefix('/')?;
             name.strip_suffix(".json")
@@ -170,14 +169,23 @@ impl Search<'_> {
         if let Some(name) = stem("layouts") {
             let own = self.look.plan.layouts.get(name);
             if own.is_some_and(|own| json::load(made).as_ref() == Some(own)) {
-                return;
+                return Ok(());
             }
             // The entry has windows of its own, and nothing changes what the person set up.
             if own.is_some() || is_there {
                 out.not_taken.push(format!(
                     "{path}, because the entry is shown in a layout of its own"
                 ));
-                return;
+                return Ok(());
+            }
+            let lacks = json::load(made).map(|made| self.lacks(&made));
+            let lacks = lacks.unwrap_or_default();
+            if !lacks.is_empty() {
+                out.not_taken.push(format!(
+                    "{path}, because it shows {}, which does not come with this entry",
+                    names(&lacks)
+                ));
+                return Ok(());
             }
         }
         if let Some(own) = stem("themes").and_then(|name| self.look.plan.themes.get(name)) {
@@ -186,20 +194,68 @@ impl Search<'_> {
                     "{path}, because the entry brings that theme as a file"
                 ));
             }
-            return;
+            return Ok(());
         }
-        if path == "keys.json" && !self.look.plan.keys.is_empty() {
-            // They are in already, as far as they were free.
-            return;
+        if path == "keys.json" && !self.look.plan.keys.is_empty() && !self.has_keys(&seen, made)? {
+            return Ok(());
         }
         if is_there && person.has_same(&real, &made.to_owned().into()) {
-            return;
+            return Ok(());
         }
         let is_change = is_there && seen.is_file();
         out.left.push(Left {
             path: full,
             is_change,
         });
+        Ok(())
+    }
+
+    /// The mods that a layout shows and that are not there by these names.
+    fn lacks(&self, shown: &Value) -> Vec<String> {
+        let is_there = |name: &&str| match self.look.plan.mods.contains_key(*name) {
+            true => self.look.name_here(name) == *name,
+            false => {
+                let all = [self.places.app.clone(), self.places.defaults()];
+                all.iter()
+                    .any(|folder| folder.join("mods").join(name).is_dir())
+            }
+        };
+        let all = layout::refs(shown).into_iter();
+        let all: BTreeSet<&str> = all.filter(|name| !is_there(name)).collect();
+        all.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Whether a script made more of the keys than the file of the entry has. Those of that
+    /// are in already, as far as they were free, so they go from what the script made.
+    fn has_keys(&self, seen: &Path, made: &Path) -> Result<bool> {
+        let Some(text) = text_there(made).ok().flatten() else {
+            return Ok(false);
+        };
+        let Ok(mut all) = parsed(&text) else {
+            return Ok(true);
+        };
+        let seen = text_there(seen).ok().flatten();
+        let seen = seen.and_then(|seen| parsed(&seen).ok()).unwrap_or_default();
+        for (section, own) in &self.look.plan.keys {
+            let had = seen.get(section).and_then(Value::as_object);
+            let Some(Value::Object(now)) = all.get_mut(section) else {
+                continue;
+            };
+            for key in own.keys() {
+                match had.and_then(|had| had.get(key)) {
+                    Some(old) => drop(now.insert(key.clone(), old.clone())),
+                    None => drop(now.shift_remove(key)),
+                }
+            }
+            if now.is_empty() && had.is_none() {
+                all.shift_remove(section);
+            }
+        }
+        let is_more = all != seen;
+        if is_more {
+            yebisu_gallery::write(made, written(&all, &text)?.as_bytes())?;
+        }
+        Ok(is_more)
     }
 
     /// Whether it is a copy of a file that the steps got, as scripts keep one.
@@ -221,7 +277,11 @@ impl Search<'_> {
         for (name, made, is_folder) in self.names(folder)? {
             let is_known = self.look.plan.mods.contains_key(&name)
                 || self.look.plan.beside.contains_key(&name);
-            if is_known || name.starts_with('.') || is_leaving(&name) {
+            if is_known || name.starts_with('.') {
+                continue;
+            }
+            if is_leaving(&name) {
+                out.leavings.push(format!("mods/{name}"));
                 continue;
             }
             if is_folder && !made.join("main.js").is_file() && !made.join("mod.json").is_file() {

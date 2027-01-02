@@ -168,8 +168,10 @@ stand.
   same way: data, tools, backgrounds, lists of programs. Its folders are real ones, and files up
   to 1 MB are files, because Herdr and the mods write there. Commands find copies of the JSON
   files there, of the layouts and of the themes, and a change to one that the person has is
-  asked for as a difference. Copies and leavings of a script (`.bak`, `tmp`, `backups` …) are no
-  results. Other mods and changed layouts are not taken over, and a note names them.
+  asked for as a difference; of the keys only what the entry's own list has not. Not taken over,
+  and named in a note, are other mods, changed layouts, layouts that show a mod which is not
+  there, and what is called like a backup or a temporary file (`.bak`, `tmp`, `backups` …).
+  Copies of what the commands got are nothing new.
 - All texts among that say where things lie here, and not where the commands had them
   (`gallery/results.rs`). Only a path to what is nowhere but in the folder of the version
   stays: the copy of the repository that an entry runs from, or a library of a program.

@@ -42,6 +42,11 @@ fn leavings_are_told_from_results() {
         "stage-1",
         "mod-backups",
         "run.log",
+        "keys.json.bak-20270102T030405Z",
+        "backup-2027-01-02",
+        "backup.1767312000",
+        ".tmp-x8f2",
+        "tmp.Xa81bQ9k2w",
     ] {
         assert!(is_leaving(name), "{name}");
     }
@@ -53,6 +58,13 @@ fn leavings_are_told_from_results() {
         "logo.png",
         "stages.json",
         "partners",
+        "lock.svg",
+        "folder-download-open.svg",
+        "session-log.json",
+        "old-map.png",
+        "backup.sh",
+        "temp.json",
+        "part-1.js",
     ] {
         assert!(!is_leaving(name), "{name}");
     }

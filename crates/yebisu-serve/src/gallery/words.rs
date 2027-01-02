@@ -47,7 +47,8 @@ pub fn statement(look: &Look) -> String {
     )
 }
 
-fn names(all: &[impl AsRef<str>]) -> String {
+/// As many of them as one sentence has room for.
+pub fn names(all: &[impl AsRef<str>]) -> String {
     let shown: Vec<String> = all
         .iter()
         .take(MOST_NAMES)

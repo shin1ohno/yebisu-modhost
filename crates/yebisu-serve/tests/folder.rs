@@ -236,6 +236,8 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
         mkdir -p $A/data/notes/cache $A/tools/notes/lib $A/backgrounds $A/mods/other $A/layouts $A/backups\n\
         echo '{\"where\": \"~/.config/herdr-app/data/notes\"}' > $A/data/notes/config.json\n\
         echo lib > $A/tools/notes/lib/a; echo pic > $A/backgrounds/notes.txt; echo old > $A/backups/a\n\
+        mkdir $A/icons; echo pic > $A/icons/lock.svg; echo x > $A/icons/fetch.tmp\n\
+        echo '{\"type\": \"block\", \"id\": \"a\", \"content\": {\"mod\": \"other\"}}' > $A/layouts/notes-other.json\n\
         echo '{\"type\": \"row\", \"id\": \"more\"}' > $A/layouts/notes-more.json\n\
         sed -i 's/root/other/' $A/layouts/main.json\n\
         echo 'export default 2' > $A/mods/other/main.js\n\
@@ -267,6 +269,20 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
         told(
             &notes,
             &[
+                "backups, icons/fetch.tmp",
+                "names of backups and temporary files"
+            ]
+        ),
+        "{notes:?}"
+    );
+    assert!(
+        told(&notes, &["layouts/notes-other.json", "it shows other"]),
+        "{notes:?}"
+    );
+    assert!(
+        told(
+            &notes,
+            &[
                 "Herdr's folder for the iPad",
                 "data/notes/config.json",
                 "tools/notes"
@@ -284,8 +300,15 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
     assert!(read(&host.app("data/notes/config.json")).contains("/yebisu/herdr-app/data"));
     assert_eq!(read(&host.app("tools/notes/lib/a")), "lib\n");
     assert_eq!(read(&host.app("backgrounds/notes.txt")), "pic\n");
+    assert_eq!(read(&host.app("icons/lock.svg")), "pic\n");
     assert!(host.app("layouts/notes-more.json").is_file());
-    for name in ["mods/other", "backups", "programs.json.bak"] {
+    for name in [
+        "mods/other",
+        "backups",
+        "programs.json.bak",
+        "icons/fetch.tmp",
+        "layouts/notes-other.json",
+    ] {
         assert!(!host.app(name).exists(), "{name}");
     }
     assert!(!host.path("home/.claude").exists());
@@ -338,6 +361,47 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
     );
     fs::remove_dir_all(host.app("data"))?;
     assert_eq!(host.app_files()?, before);
+    Ok(())
+}
+
+/// The entry has its keys in a file, and its script knows one more.
+#[test]
+fn a_key_that_only_a_script_has_is_asked_for() -> Test {
+    let mut host = Host::new()?;
+    let script = "mkdir -p ~/.claude/notes\n\
+        K=~/.config/herdr-app/keys.json\n\
+        sed -i 's/\"global\": {/\"global\": {\"alt-n\": \"mod.open:notes\", \"alt-m\": \"notes.more\", /' $K\n";
+    let keys = "{\"global\": {\"alt-n\": \"mod.open:notes\"}}";
+    let more = [("install.sh", script), ("keys.json", keys)];
+    let key = entry(&mut host, "notes", RUNS, &more)?;
+    let mut client = host.attach()?;
+    client.until_text("layout main")?;
+    let mine = "{\n  \"global\": {\n    \"alt-x\": \"app.quit\"\n  }\n}\n";
+    put(&host.app("keys.json"), mine)?;
+    let notes = bring(&mut client, &key)?;
+    assert!(
+        notes.iter().any(|note| note.contains("wants to change")),
+        "{notes:?}"
+    );
+    let all = read(&host.app("keys.json"));
+    assert!(all.contains("alt-n") && !all.contains("alt-m"), "{all}");
+    let card = install(&mut client, &key)?;
+    let step = card.facts.steps.iter().find(|step| !step.file.is_empty());
+    let shown = &step.ok_or("the change is not shown")?.difference;
+    assert!(
+        shown.contains("+    \"alt-m\": \"notes.more\"") && !shown.contains("-    \"alt-x"),
+        "{shown}"
+    );
+    approve(&mut client, &key, &card)?;
+    let all = read(&host.app("keys.json"));
+    assert!(
+        ["alt-n", "alt-m", "alt-x"]
+            .iter()
+            .all(|key| all.contains(key)),
+        "{all}"
+    );
+    remove(&mut client, &key)?;
+    assert_eq!(read(&host.app("keys.json")), mine);
     Ok(())
 }
 
