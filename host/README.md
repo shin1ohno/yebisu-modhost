@@ -86,7 +86,7 @@ hand:
 ```sh
 YEBISU_REMOTE=/path/to/socket \
 PATH=/path/to/shims:$PATH \
-HERDR_APP_HOME=$HOME/.config/herdr-app-ipad HERDR_APP_NO_UPDATE=1 \
+HERDR_APP_HOME=$HOME/.config/yebisu/herdr-app HERDR_APP_NO_UPDATE=1 \
 host/target/yebisu-window
 ```
 

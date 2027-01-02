@@ -95,7 +95,7 @@ fn seen(home: &Path) -> Test<Vec<(String, String)>> {
         for entry in fs::read_dir(folder)? {
             let path = entry?.path();
             let name = path.strip_prefix(home)?.to_string_lossy().into_owned();
-            if [".local/state", ".config/herdr-app-ipad"].contains(&name.as_str()) {
+            if [".local/state", ".config/yebisu"].contains(&name.as_str()) {
                 continue;
             }
             if path.is_dir() && !path.is_symlink() {

@@ -17,7 +17,9 @@ use yebisu_gallery::{
     index::{Listed, Listing},
     install::{Docking, Home, Record},
     place::Kind,
-    read_json, remove, shorten, write_json,
+    read_json, remove,
+    setup::settings::app_home::IPADS,
+    shorten, write_json,
 };
 
 use super::{
@@ -191,7 +193,7 @@ fn run(
 ) -> Result<(Outcome, String)> {
     let scratch = Scratch(places.state.join(format!("try-{}", std::process::id())));
     remove(&scratch.0)?;
-    let app = scratch.0.join(".config/herdr-app-ipad");
+    let app = scratch.0.join(IPADS);
     seed::seed(&app, version)?;
     let record = Home::new(&app).install(&look.plan, &reader.shipped, Docking::Never)?;
     let way = way_in(look, &record);

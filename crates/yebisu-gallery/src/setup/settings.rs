@@ -2,6 +2,8 @@
 //! and Codex: finding them, adding them to what the person has, and taking exactly
 //! them out again.
 
+pub mod app_home;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 

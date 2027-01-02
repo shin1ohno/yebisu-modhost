@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use yebisu_gallery::setup::settings::app_home::IPADS;
+
 use crate::{Error, Result};
 
 /// The program with Herdr's windows.
@@ -28,8 +30,8 @@ pub struct Places {
     /// Everything of the resident program; `YEBISU_MODHOST_HOME` moves it.
     pub state: PathBuf,
     /// Herdr's app home for the iPad's windows, apart from the one of the
-    /// desktop app. Mods may only read files below the person's home, so it has
-    /// to lie there. `YEBISU_APP_HOME` moves it.
+    /// desktop app, also where there is none of that. Mods may only read files below the
+    /// person's home, so it has to lie there. `YEBISU_APP_HOME` moves it.
     pub app: PathBuf,
     /// The window as `window/herdr-app` or `yebisu-window`, the folder `shims` and
     /// Herdr's folder `defaults`; `YEBISU_PARTS` names another one.
@@ -70,7 +72,7 @@ impl Places {
         let parts = near.iter().find(has_window);
         Ok(Self {
             state: state.unwrap_or_else(|| home.join(".local/state/yebisu-modhost")),
-            app: app.unwrap_or_else(|| home.join(".config/herdr-app-ipad")),
+            app: app.unwrap_or_else(|| home.join(IPADS)),
             parts: parts.cloned().ok_or(Error::Parts(near))?,
             home,
         })
@@ -194,6 +196,26 @@ impl Places {
     /// Programs that such steps installed. Mods find them by their name.
     pub fn programs(&self) -> PathBuf {
         self.state.join("programs")
+    }
+
+    /// A small program of ours that starts another one for the iPad's window.
+    pub fn for_ipad(&self) -> PathBuf {
+        self.state.join("for-ipad")
+    }
+
+    /// The same for Herdr's own program, which has its name.
+    pub fn herdr_for_ipad(&self) -> PathBuf {
+        self.state.join("ipad/herdr-app")
+    }
+
+    /// Where a path of the home folder that the steps of entries have is here. Only
+    /// Herdr's folder can lie somewhere else.
+    pub fn real(&self, below: &str) -> PathBuf {
+        match below.strip_prefix(IPADS) {
+            Some("") => self.app.clone(),
+            Some(rest) if rest.starts_with('/') => self.app.join(&rest[1..]),
+            _ => self.home.join(below),
+        }
     }
 
     pub fn pictures(&self) -> PathBuf {

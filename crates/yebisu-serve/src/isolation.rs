@@ -81,7 +81,7 @@ impl Isolation {
                 ("HERDR_CHECK_DIRECT", std::process::id().to_string().into()),
             ]
         };
-        // <folder>/.config/herdr-app-ipad/mods/<name>
+        // <folder>/.config/yebisu/herdr-app/mods/<name>
         let app = target.ancestors().nth(2).unwrap_or(folder);
         let below = |path: &Path| {
             let path = path.strip_prefix(folder).unwrap_or(path);

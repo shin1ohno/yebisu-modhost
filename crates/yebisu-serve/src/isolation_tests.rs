@@ -35,7 +35,7 @@ fn untried_code_sees_nothing_of_the_person() -> Test {
     let secret = places.home.join("secret");
     fs::write(&secret, "x")?;
     let folder = root.path().join("try");
-    let target = folder.join(".config/herdr-app-ipad/mods/clock");
+    let target = folder.join(".config/yebisu/herdr-app/mods/clock");
     fs::create_dir_all(&target)?;
     let run = |script: &str| -> Result<std::result::Result<(), String>> {
         fs::write(target.join("main.js"), script)?;
@@ -63,7 +63,7 @@ fn a_program_of_the_person_gets_the_folder_and_the_command() -> Test {
     fs::write(&program, script)?;
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
     let folder = root.path().join("try");
-    let target = folder.join(".config/herdr-app-ipad/mods/clock");
+    let target = folder.join(".config/yebisu/herdr-app/mods/clock");
     fs::create_dir_all(&target)?;
     fs::write(target.join("main.js"), "test -n \"$HOME\"")?;
     let isolation = Isolation::Named(program);

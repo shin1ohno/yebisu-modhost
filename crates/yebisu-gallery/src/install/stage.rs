@@ -23,6 +23,7 @@ use crate::{
         json::{self, Dict},
         layout::SIDES,
     },
+    setup::settings::app_home::led_file,
     tree::{Room, Tree},
 };
 
@@ -157,7 +158,11 @@ impl Home {
             disk::write(&ready(to)?, bytes)?;
         }
         for (from, to) in &job.copies {
-            fs::copy(from, ready(to)?)?;
+            let ready = ready(to)?;
+            fs::copy(from, &ready)?;
+            if let Some(text) = led_file(from, from.file_name().unwrap_or_default().as_ref()) {
+                fs::write(ready, text)?;
+            }
         }
         // Mods come last: the layouts that show them exist by then, so the app
         // docks nothing by itself.
@@ -175,6 +180,7 @@ impl Home {
             if info.rewritten {
                 rename_in(&to, &renames)?;
             }
+            lead_in(&to)?;
             let made = known.made.and_then(|made| made.get(name));
             for (file, from) in made.into_iter().flatten() {
                 put_made(from, &to.join(file))?;
@@ -323,6 +329,17 @@ fn rename_in(folder: &Path, renames: &Renames) -> Result<()> {
     Ok(())
 }
 
+/// Lets the paths to Herdr's usual folder in all texts of a mod lead to the iPad's.
+fn lead_in(folder: &Path) -> Result<()> {
+    for path in files_in(folder) {
+        let below = path.strip_prefix(folder).unwrap_or(&path);
+        if let Some(text) = led_file(&path, below) {
+            fs::write(&path, text)?;
+        }
+    }
+    Ok(())
+}
+
 /// Keeps a mod from docking itself into the person's own layout. Helpers never
 /// may.
 fn undock(
@@ -348,3 +365,7 @@ fn undock(
     about.insert("place".to_owned(), "none".into());
     disk::write_json(&path, &about)
 }
+
+#[cfg(test)]
+#[path = "stage_tests.rs"]
+mod tests;

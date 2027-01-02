@@ -27,6 +27,7 @@ use crate::{
         text,
         window::build,
     },
+    setup::settings::app_home::{led_file, led_value},
 };
 
 /// Everything about to be written, worked out before the first change.
@@ -232,7 +233,7 @@ impl<'a> Job<'a> {
                 if !self.view.exists(&to) {
                     self.record.assets.push(name.to_owned());
                     self.copies.push((file.path.clone(), to));
-                } else if disk::is_same(&file.path, &to)? {
+                } else if is_as_installed(&file.path, &to)? {
                     if of_entry {
                         self.record.assets.push(name.to_owned());
                     }
@@ -256,7 +257,7 @@ impl<'a> Job<'a> {
             } else if !self.view.exists(&to) {
                 self.record.assets.push(name);
                 self.copies.push((file.clone(), to));
-            } else if disk::is_same(file, &to)? {
+            } else if is_as_installed(file, &to)? {
                 if of_entry {
                     self.record.assets.push(name);
                 }
@@ -423,7 +424,7 @@ impl<'a> Job<'a> {
     }
 
     fn add_layout(&mut self, name: &str, layout: &Value) -> Result<()> {
-        let mut text = serde_json::to_string_pretty(layout)?;
+        let mut text = serde_json::to_string_pretty(&led_value(layout))?;
         text.push('\n');
         let path = self.view.home.layout_file(name);
         self.texts.push((path, text.into_bytes()));
@@ -488,10 +489,24 @@ impl<'a> Job<'a> {
             },
         };
         let notes = &mut self.record.notes;
-        let (added, keys) = keys::add(&self.view.keys, &plan.keys, &names, &shipped.keys, notes)?;
+        let wanted = plan.keys.iter().map(|(section, keys)| {
+            let keys = keys.iter();
+            let keys = keys.map(|(key, action)| (key.clone(), led_value(action)));
+            (section.clone(), keys.collect())
+        });
+        let wanted = wanted.collect();
+        let (added, keys) = keys::add(&self.view.keys, &wanted, &names, &shipped.keys, notes)?;
         (self.record.keys, self.record.lent) = (added.keys, added.lent);
         self.keys = keys;
         Ok(())
+    }
+}
+
+/// Whether an entry's file is there as it would be installed.
+fn is_as_installed(from: &Path, to: &Path) -> Result<bool> {
+    match led_file(from, from.file_name().unwrap_or_default().as_ref()) {
+        Some(text) => Ok(std::fs::read(to).is_ok_and(|there| there == text.as_bytes())),
+        None => disk::is_same(from, to),
     }
 }
 

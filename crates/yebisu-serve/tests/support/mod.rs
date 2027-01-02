@@ -107,7 +107,7 @@ impl Host {
     }
 
     pub fn app(&self, name: &str) -> PathBuf {
-        self.path("home/.config/herdr-app-ipad").join(name)
+        self.path("home/.config/yebisu/herdr-app").join(name)
     }
 
     pub fn state(&self, name: &str) -> PathBuf {

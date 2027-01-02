@@ -34,7 +34,7 @@ HOME = Path.home()
 PROGRAM = HOME / ".local/bin/yebisu-modhost"
 PARTS = HOME / ".local/lib/yebisu-modhost"
 STATE = HOME / ".local/state/yebisu-modhost"
-APP = HOME / ".config/herdr-app-ipad"
+APP = HOME / ".config/yebisu/herdr-app"
 CORE_VERSION = "0.1.23"
 CORE_INSTALLER = "https://releases.herdr.dev/core/install.sh"
 IS_MAC = sys.platform == "darwin"
