@@ -24,7 +24,7 @@ use crate::keeper;
 use crate::{
     Error, Result,
     attach::attach,
-    gallery::{Desk, Gallery, Reader, Runner, Setups, refresh},
+    gallery::{Desk, Gallery, Reader, Runner, Setups, prepare, refresh},
     house::{END_TIME, House, listen},
     log::Log,
     picture::Album,
@@ -259,6 +259,8 @@ fn serve(places: &Places) -> Result<()> {
         with_herdr(&path, places, &log),
         keeper.transpose()?,
     );
+    // What is in the person's home folder from before is started with them too.
+    prepare(places)?;
     let setups = Setups::new(places, Programs::new(&path), runner);
     let gallery = Gallery::new(places, reader, window.clone(), log.clone(), setups);
     let gallery = Arc::new(gallery);

@@ -3,14 +3,14 @@
 //! from what the old version left there. Nothing is changed by looking.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
 use super::{
     journal::{Journal, real, there},
     layers::{is_as_it_came, without},
-    made::is_same_file,
+    written::Written,
 };
 
 /// What is at a path then.
@@ -121,15 +121,11 @@ impl Without {
         text.map_err(|_| io::Error::other("is no text"))
     }
 
-    /// Whether a plain file with the bytes of another one is there.
-    pub fn has_same(&self, path: &Path, as_this: &Path) -> bool {
+    /// Whether a plain file with the bytes of this one is there.
+    pub fn has_same(&self, path: &Path, as_this: &Written) -> bool {
         match self.at(path) {
-            Ok(At::Path(path)) => is_same_file(as_this, &path),
-            Ok(At::File(bytes)) => {
-                let length = fs::metadata(as_this).map(|about| (about.is_file(), about.len()));
-                length.is_ok_and(|length| length == (true, bytes.len() as u64))
-                    && fs::read(as_this).is_ok_and(|other| other == bytes)
-            }
+            Ok(At::Path(path)) => as_this.is_same_as(&path),
+            Ok(At::File(bytes)) => as_this.has_bytes(&bytes),
             _ => false,
         }
     }

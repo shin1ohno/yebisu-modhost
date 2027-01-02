@@ -11,6 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -23,7 +24,13 @@ use yebisu_gallery::{
     install::Made,
     place::slug,
     read_json, remove,
-    setup::{Place, Setting, Step, Work, settings},
+    setup::{
+        Place, Setting, Step, Work,
+        settings::{
+            self,
+            app_home::{USUAL, called, led_file, led_value},
+        },
+    },
     shorten,
     state::Installed,
     tools::Programs,
@@ -36,9 +43,12 @@ use super::{
     journal::{self, Journal},
     kept::{self, Stayed},
     made::{APP, Left, Search},
+    results::{Results, talks},
     runner::{Job, Runner},
+    started,
     without::Without,
     words,
+    written::Written,
 };
 use crate::{Result, places::Places};
 
@@ -113,6 +123,10 @@ pub struct Done {
     pub(super) left: Vec<Left>,
     /// They left more in their home folder than that.
     pub(super) is_more: bool,
+    /// Programs that are for terminals and agents too.
+    pub(super) apart: BTreeSet<String>,
+    /// What they wrote into Herdr's folder and is not taken over, with the reason.
+    pub(super) not_taken: Vec<String>,
 }
 
 impl Done {
@@ -191,6 +205,29 @@ impl Setups {
         }
     }
 
+    /// A file of a step as it is written at a place.
+    pub(super) fn written(&self, built: &Path, from: &Path, to: &Place) -> Written {
+        if let Some(program) = program_apart(built, from, to) {
+            return Written::new(
+                from.to_owned(),
+                Some(started::starter(&self.places, &program)),
+            );
+        }
+        Written::new(from.to_owned(), self.led(from, to))
+    }
+
+    /// The text of the entry's file with the places that it has here, if it names some.
+    pub(super) fn led(&self, from: &Path, to: &Place) -> Option<String> {
+        let led = led_file(from, from.file_name().unwrap_or_default().as_ref());
+        if matches!(to, Place::App(_)) {
+            return led;
+        }
+        // A terminal finds another program of Herdr's name, or none.
+        let herdr = self.places.herdr_for_ipad();
+        let text = led.clone().or_else(|| fs::read_to_string(from).ok())?;
+        called(&text, &herdr.to_string_lossy()).or(led)
+    }
+
     pub(super) fn target(&self, place: &Place) -> Option<PathBuf> {
         match place {
             Place::Home(path) => Some(self.places.home.join(path)),
@@ -208,7 +245,37 @@ impl Setups {
             let folder = self.places.app.join("mods").join(look.name_here(name));
             folder.to_string_lossy().into_owned()
         };
-        settings::filled(&setting.value, &home, &app, &of_mod)
+        let value = settings::filled(&setting.value, &home, &app, &of_mod);
+        self.started(&setting.value, &led_value(&value))
+    }
+
+    /// A setting with its commands started for the iPad's window, as far as they are about
+    /// something of the entry or of Herdr's. `told` is what the documents say.
+    fn started(&self, told: &Value, value: &Value) -> Value {
+        const OWN: [&str; 4] = ["@mod:", "@app@", "@home@", "herdr"];
+        match (told, value) {
+            (Value::Object(told), Value::Object(all)) => {
+                let nothing = Value::Null;
+                let all = all.iter().map(|(key, value)| {
+                    let told = told.get(key).unwrap_or(&nothing);
+                    let value = match (key.as_str(), told, value) {
+                        ("command", Value::String(told), Value::String(command))
+                            if OWN.iter().any(|own| told.contains(own)) =>
+                        {
+                            started::in_front(&self.places, command).into()
+                        }
+                        _ => self.started(told, value),
+                    };
+                    (key.clone(), value)
+                });
+                all.collect()
+            }
+            (Value::Array(told), Value::Array(all)) => {
+                let all = told.iter().zip(all);
+                all.map(|(told, value)| self.started(told, value)).collect()
+            }
+            _ => value.clone(),
+        }
     }
 
     /// Runs the commands of an entry, once: those that worked never run again for the
@@ -250,7 +317,10 @@ impl Setups {
         let entry = self.folder(key);
         let search = Search::new(&built, &entry, look, &self.places, &self.runner);
         let found = search.find()?;
+        let results = Results::new(&self.places, &self.runner, &built, look, &found);
+        done.apart = results.lead(&found)?;
         (done.made, done.programs) = (found.made, found.programs);
+        done.not_taken = found.not_taken;
         (done.left, done.is_more) = (found.left, found.is_more);
         done.is_gathered = true;
         Ok(write_json(&file, &done)?)
@@ -331,6 +401,10 @@ impl Setups {
         }
         let home = folder.join("home");
         fs::create_dir_all(home.join(APP).join("mods"))?;
+        // Who names the usual folder means this one.
+        let usual = home.join(USUAL);
+        let below = APP.strip_prefix(".config/").unwrap_or(APP);
+        symlink(below, &usual)?;
         for name in AGENTS {
             if self.places.home.join(name).is_dir() {
                 fs::create_dir_all(home.join(name))?;
@@ -339,13 +413,36 @@ impl Setups {
         // An update runs them before the old version is taken back. What that put into
         // these files is not the person's.
         let person = Without::new(entry);
-        for name in SEEDS {
-            if let Some(bytes) = person.bytes(&self.places.home.join(name)).ok().flatten() {
-                yebisu_gallery::write(&home.join(name), &bytes)?;
-                yebisu_gallery::write(&folder.join("seen").join(name), &bytes)?;
+        let seeds = SEEDS.map(str::to_owned).into_iter();
+        for name in seeds.chain(self.seeds_in_app()) {
+            if let Some(bytes) = person.bytes(&self.places.real(&name)).ok().flatten() {
+                yebisu_gallery::write(&home.join(&name), &bytes)?;
+                yebisu_gallery::write(&folder.join("seen").join(&name), &bytes)?;
             }
         }
         Ok(())
+    }
+
+    /// The same in Herdr's folder: its settings, and what it shows and how.
+    fn seeds_in_app(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for folder in ["", "layouts/", "themes/"] {
+            let all = fs::read_dir(self.places.app.join(folder))
+                .into_iter()
+                .flatten()
+                .flatten();
+            let names = all.filter_map(|one| one.file_name().into_string().ok());
+            let is_seed = |name: &String| {
+                !name.starts_with('.') && (name.ends_with(".json") || name.ends_with(".local.md"))
+            };
+            out.extend(
+                names
+                    .filter(is_seed)
+                    .map(|name| format!("{APP}/{folder}{name}")),
+            );
+        }
+        out.sort();
+        out
     }
 
     /// Puts a mod where a script expects it. Its own files stay as a script made them.
@@ -366,9 +463,9 @@ impl Setups {
         Ok(())
     }
 
-    /// What the entry has in the person's home folder now, and what of that runs by
-    /// itself. A script can put anything there, so all of it is named, or counted with
-    /// the place of the whole list.
+    /// What the entry has in the person's home folder and in Herdr's now, and what of that
+    /// runs by itself. A script can put anything there, so all of it is named, or counted
+    /// with the place of the whole list.
     pub fn told(&self, key: &str) -> Vec<String> {
         let folder = self.folder(key);
         let Ok(journal) = Journal::open(&folder) else {
@@ -397,6 +494,10 @@ impl Setups {
             &others.into_iter().map(name).collect::<Vec<_>>(),
             &journal.file(),
         ));
+        let app = journal.in_place();
+        let app = app.filter_map(|path| path.strip_prefix(&self.places.app).ok());
+        let app: BTreeSet<String> = app.map(|path| visible(&path.to_string_lossy())).collect();
+        told.extend(words::told_in_app(&app.into_iter().collect::<Vec<_>>()));
         told
     }
 
@@ -487,10 +588,31 @@ impl Setups {
         Ok(())
     }
 
+    /// Whether a script changed what mods share, which Herdr keeps in memory.
+    pub fn has_shared(&self, key: &str, look: &Look) -> bool {
+        let path = format!("{APP}/shared.json");
+        self.done(key, look)
+            .left
+            .iter()
+            .any(|left| left.path == path)
+    }
+
     /// Whether Python programs of mods need to hear of the entry's packages.
     pub fn has_python(&self, key: &str, look: &Look) -> bool {
         self.built(key, look).join(PYTHON).is_dir()
     }
+}
+
+/// Where the file of a step is kept, if it is a program for terminals that has to find the
+/// iPad's window: a small one of ours takes its place and starts it. `built` is the folder
+/// of the version.
+pub(super) fn program_apart(built: &Path, from: &Path, to: &Place) -> Option<PathBuf> {
+    let Place::Home(below) = to else {
+        return None;
+    };
+    let (folder, _) = below.rsplit_once('/')?;
+    let is_program = [".local/bin", "bin"].contains(&folder) && from.is_file() && talks(from, &[]);
+    is_program.then(|| built.join("files").join(below))
 }
 
 /// Packages that steps installed for Python, in the folder of a version.

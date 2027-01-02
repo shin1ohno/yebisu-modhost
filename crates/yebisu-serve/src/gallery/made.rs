@@ -12,11 +12,22 @@ use std::{
 use serde::{Deserialize, Serialize};
 use yebisu_gallery::{install::Made, is_same, remove};
 
-use super::{entry::Look, journal::there, runner::Runner, setup::SEEDS, without::Without};
+use yebisu_gallery::setup::settings::app_home::IPADS;
+
+use super::{
+    entry::Look,
+    in_app::{self, MOST_FILES},
+    journal::there,
+    runner::Runner,
+    setup::SEEDS,
+    without::Without,
+    written::Written,
+};
 use crate::{Error, Result, places::Places};
 
-/// Herdr's folder in an entry's own home folder. Scripts that do not ask take this one.
-pub const APP: &str = ".config/herdr-app";
+/// Herdr's folder in an entry's own home folder, the same as in the person's. The usual
+/// path leads there, for scripts that do not ask.
+pub const APP: &str = IPADS;
 /// Herdr's own programs. Nobody else is called so.
 pub const HERDRS: [&str; 4] = ["hc", "herdr", "herdr-app", "herdr-core"];
 /// Names that are looked at after the steps of one entry.
@@ -25,7 +36,7 @@ const MOST_NAMES: usize = 300_000;
 const MOST_LEFT: usize = 400;
 /// What steps leave in a home folder that is no part of what they install for the user,
 /// or is found in another way.
-const NO_RESULT: [&str; 26] = [
+const NO_RESULT: [&str; 28] = [
     ".bash_history",
     ".bun",
     ".cache",
@@ -33,16 +44,18 @@ const NO_RESULT: [&str; 26] = [
     ".config/configstore",
     ".config/go",
     ".config/herdr-app",
+    ".config/yebisu",
     ".deno",
     ".local/bin",
     ".local/include",
-    ".local/lib",
+    ".local/lib/cmake",
+    ".local/lib/node_modules",
+    ".local/lib/pkgconfig",
     ".local/lib64",
     ".local/share/bun",
     ".local/share/man",
     ".local/share/pnpm",
     ".local/share/uv",
-    ".local/state",
     ".node-gyp",
     ".npm",
     ".npmrc",
@@ -53,6 +66,11 @@ const NO_RESULT: [&str; 26] = [
     "go",
     "python",
 ];
+/// The same for each version of Python.
+const OF_PYTHON: &str = ".local/lib/python";
+/// Folders where programs keep settings and what they have to remember. What is in one
+/// that is not large comes as files, so that nothing is lost of what is written there.
+const KEPT_THERE: [&str; 3] = [".config/", ".local/share/", ".local/state/"];
 /// Downloads that only the steps needed.
 const DOWNLOADS: [&str; 10] = [
     ".bun/install/cache",
@@ -67,7 +85,7 @@ const DOWNLOADS: [&str; 10] = [
     ".rustup/tmp",
 ];
 /// Where programs land.
-const BINS: [&str; 7] = [
+pub(super) const BINS: [&str; 7] = [
     ".local/bin",
     ".cargo/bin",
     ".bun/bin",
@@ -80,7 +98,7 @@ const BINS: [&str; 7] = [
 /// Folders that others put things into too. They become real ones in the home folder,
 /// and only what is in them leads to the entry: what comes in later is the person's,
 /// and nobody removes it.
-const SHARED: [&str; 50] = [
+const SHARED: [&str; 52] = [
     ".agents",
     ".agents/skills",
     ".claude",
@@ -113,12 +131,14 @@ const SHARED: [&str; 50] = [
     ".gemini/extensions",
     ".gemini/skills",
     ".local",
+    ".local/lib",
     ".local/share",
     ".local/share/applications",
     ".local/share/bash-completion",
     ".local/share/bash-completion/completions",
     ".local/share/fonts",
     ".local/share/icons",
+    ".local/state",
     ".omp",
     ".pi",
     ".pi/agent",
@@ -136,7 +156,8 @@ const SHARED: [&str; 50] = [
 /// A file or folder that the steps left in their home folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Left {
-    /// Its path in a home folder.
+    /// Its path in the home folder of the steps. Where that is in the person's,
+    /// [`Places::real`] knows.
     pub path: String,
     /// The person has such a file, and the script changed its copy.
     pub is_change: bool,
@@ -151,11 +172,18 @@ pub struct Found {
     pub left: Vec<Left>,
     /// There was more in the home folder than that.
     pub is_more: bool,
+    /// What they wrote into Herdr's folder and is not taken over, with the reason.
+    pub not_taken: Vec<String>,
 }
 
 /// Whether others put things into this folder of a home folder too.
 pub fn is_shared(path: &str) -> bool {
     SHARED.contains(&path)
+}
+
+/// Whether something at this path of a home folder is written to by who uses it.
+pub fn is_kept_there(path: &str) -> bool {
+    KEPT_THERE.iter().any(|folder| path.starts_with(folder))
 }
 
 /// Whether a path of the home folder leads into the folder of an entry.
@@ -167,11 +195,11 @@ pub fn leads_to_entry(path: &Path, setups: &Path) -> bool {
 /// One look at what the steps of an entry made.
 pub struct Search<'a> {
     /// Of the version whose steps ran.
-    folder: &'a Path,
+    pub(super) folder: &'a Path,
     /// Of its entry, with the list of what the version before put where.
     entry: &'a Path,
-    look: &'a Look,
-    places: &'a Places,
+    pub(super) look: &'a Look,
+    pub(super) places: &'a Places,
     runner: &'a Runner,
     names: usize,
 }
@@ -195,7 +223,7 @@ impl<'a> Search<'a> {
     }
 
     /// What is in a folder, and whether that is a folder itself. A link is none.
-    fn names(&mut self, folder: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
+    pub(super) fn names(&mut self, folder: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
         let mut out = Vec::new();
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -221,6 +249,7 @@ impl<'a> Search<'a> {
         for name in DOWNLOADS {
             remove(&home.join(name))?;
         }
+        in_app::bring_together(&home)?;
         let mut found = Found::default();
         for (name, of) in &look.plan.mods {
             let made = home.join(APP).join("mods").join(name);
@@ -244,7 +273,13 @@ impl<'a> Search<'a> {
         for (name, path) in &found.programs {
             beside_mods(look, name, path, &mut found.made);
         }
-        found.left = self.left(&home)?;
+        // What the version before put there is not the person's, and goes before this
+        // one comes in.
+        let person = Without::new(self.entry);
+        found.left = self.left(&home, &person)?;
+        let mut app = self.in_app(&home, &person)?;
+        found.left.append(&mut app.left);
+        found.not_taken = app.not_taken;
         found.left.sort_by(|one, other| one.path.cmp(&other.path));
         found.is_more = found.left.len() > MOST_LEFT;
         found.left.truncate(MOST_LEFT);
@@ -253,10 +288,7 @@ impl<'a> Search<'a> {
 
     /// New files and folders, and copies of the person's files that changed. Once there
     /// are too many, the rest is left out.
-    fn left(&mut self, home: &Path) -> Result<Vec<Left>> {
-        // What the version before put there is not the person's, and goes before this
-        // one comes in.
-        let person = Without::new(self.entry);
+    fn left(&mut self, home: &Path, person: &Without) -> Result<Vec<Left>> {
         let setups = self.places.setups();
         let mut out = Vec::new();
         let mut open = vec![String::new()];
@@ -266,12 +298,15 @@ impl<'a> Search<'a> {
                     "" => name,
                     below => format!("{below}/{name}"),
                 };
-                if NO_RESULT.contains(&path.as_str()) {
+                if NO_RESULT.contains(&path.as_str()) || path.starts_with(OF_PYTHON) {
                     continue;
                 }
                 let real = self.places.home.join(&path);
                 let is_new = !person.is_there(&real);
                 let is_open = match is_new {
+                    true if is_folder && is_kept_there(&path) => {
+                        is_shared(&path) || self.counts(&made)? <= MOST_FILES
+                    }
                     true => is_shared(&path),
                     false => person.is_folder(&real) && !leads_to_entry(&real, &setups),
                 };
@@ -279,7 +314,9 @@ impl<'a> Search<'a> {
                     open.push(path);
                     continue;
                 }
-                if is_new && is_folder && !self.has_file(&made)? || person.has_same(&real, &made) {
+                if is_new && is_folder && !self.has_file(&made)?
+                    || person.has_same(&real, &Written::from(made))
+                {
                     continue;
                 }
                 let seen = self.folder.join("seen").join(&path);
@@ -293,7 +330,7 @@ impl<'a> Search<'a> {
         Ok(out)
     }
 
-    fn has_file(&mut self, folder: &Path) -> Result<bool> {
+    pub(super) fn has_file(&mut self, folder: &Path) -> Result<bool> {
         let mut open = vec![folder.to_owned()];
         while let Some(folder) = open.pop() {
             for (_, path, is_folder) in self.names(&folder)? {

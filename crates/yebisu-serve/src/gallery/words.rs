@@ -3,12 +3,20 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use yebisu_gallery::{install::Opener, shorten, tools::Tool};
+use yebisu_gallery::{
+    install::Opener,
+    setup::settings::app_home::{IPADS, USUAL, led_file},
+    shorten,
+    tools::Tool,
+};
 use yebisu_scene_wire::{
     GalleryFacts, GalleryStep, GalleryStepState, GalleryTool, limits::MAX_GALLERY_ROWS,
 };
 
-use super::entry::{Findable, Look};
+use super::{
+    card::FROM_THE_ENTRY,
+    entry::{Findable, Look},
+};
 
 /// Names in one sentence.
 const MOST_NAMES: usize = 24;
@@ -112,7 +120,9 @@ fn step(step: &GalleryStep) -> String {
         return format!("Would put something at {}. {}", step.file, step.outcome);
     }
     if step.command.is_empty() {
-        let how = if step.difference.is_empty() {
+        // Lines that only the entry's own file had otherwise change nothing that is there.
+        let changes = step.difference.split(FROM_THE_ENTRY).next();
+        let how = if changes.is_none_or(str::is_empty) {
             "Makes"
         } else {
             "Changes"
@@ -205,6 +215,23 @@ pub fn told(at_login: &[String], others: &[String], list: &Path) -> Vec<String> 
     out
 }
 
+/// The same for Herdr's folder, beside the mods and layouts of the entry.
+pub fn told_in_app(names: &[String]) -> Vec<String> {
+    const MOST_TOLD: usize = 8;
+    let all = packed(names, |names| {
+        let names = names.join(", ");
+        format!("In Herdr's folder for the iPad it made or changed {names}.")
+    });
+    let told: usize = all.iter().take(MOST_TOLD).map(|(count, _)| count).sum();
+    let more = names.len() - told;
+    let all = all
+        .into_iter()
+        .take(MOST_TOLD)
+        .map(|(_, sentence)| sentence);
+    let more = (more > 0).then(|| format!("There are {more} more files of it in that folder."));
+    all.chain(more).collect()
+}
+
 /// What is left out is told.
 pub fn most_notes(mut all: Vec<String>) -> Vec<String> {
     let more = all.len().saturating_sub(MOST_ROWS);
@@ -226,9 +253,31 @@ pub struct Asked {
     pub told: Vec<String>,
 }
 
+/// That what is installed is not the entry's own text in every line.
+fn led(look: &Look) -> Option<String> {
+    let mods = look.plan.mods.values();
+    let files = mods.flat_map(|of| of.files.files());
+    let files = files.map(|file| (file.path.as_path(), file.below.as_path()));
+    let beside = look.plan.beside.iter();
+    let beside = beside.map(|(name, path)| (path.as_path(), Path::new(name)));
+    let all = files.chain(beside);
+    let count = all
+        .filter(|(path, below)| led_file(path, below).is_some())
+        .count();
+    let what = match count {
+        0 => return None,
+        1 => "1 of its files names".to_owned(),
+        count => format!("{count} of its files name"),
+    };
+    Some(format!(
+        "{what} the folder of the desktop app, ~/{USUAL}. Here that is ~/{IPADS}, the iPad's."
+    ))
+}
+
 pub fn facts(look: &Look, found: Findable, asked: Asked, picture: String) -> GalleryFacts {
     let entry = &look.entry;
     let mut notes = asked.told;
+    notes.extend(led(look));
     notes.extend(look.plan.notes.iter().cloned());
     let guesses = look.plan.guesses.iter();
     notes.extend(guesses.map(|guess| {

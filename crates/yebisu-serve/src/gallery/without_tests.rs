@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, error::Error};
+use std::{collections::BTreeMap, error::Error, fs};
 
 use serde_json::json;
 use yebisu_gallery::setup::settings::Kind;

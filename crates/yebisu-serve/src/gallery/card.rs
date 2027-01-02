@@ -9,10 +9,13 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use yebisu_gallery::{
     read_json, remove,
-    setup::{Place, Setting, Work, settings::Kind},
+    setup::{
+        Place, Setting, Work,
+        settings::{Kind, app_home::is_document},
+    },
     shorten,
     tree::{Room, Tree},
     visible, write_json,
@@ -23,12 +26,13 @@ use super::{
     before::{self, Before, Files},
     difference::difference,
     entry::Look,
-    journal::{Journal, both_of, settled_text, text_there},
+    journal::{Journal, both_of, parsed, settled_text, text_there, written},
     layers::{Layer, What},
-    made::is_same_file,
+    made::APP,
     merge::merged,
     setup::{Setups, hash_of},
     without::Without,
+    written::Written,
 };
 use crate::Result;
 
@@ -160,7 +164,7 @@ fn id_in_place(person: &Without, layer: &Layer, text: &str) -> Option<String> {
 /// The change of one file by another, if that can be shown.
 pub(super) fn replaced(
     person: &Without,
-    from: &Path,
+    from: &Written,
     to: &Path,
 ) -> std::result::Result<Option<(String, String)>, String> {
     if !person.is_there(to) || person.has_same(to, from) {
@@ -169,8 +173,38 @@ pub(super) fn replaced(
     let old = person
         .text(to)
         .map_err(|why| format!("What is there {why}"))?;
-    let new = text_there(from).map_err(|why| format!("The entry's file {why}"))?;
+    let new = from.text();
+    let new = new.map_err(|why| format!("The entry's file {why}"))?;
     Ok(old.zip(new))
+}
+
+/// What a file of Herdr's folder is with the one of an entry on it, where both are lists of
+/// things by their names, as the one of programs is: what is there stays, and what it has
+/// not comes in.
+pub(super) fn joined(to: &Place, old: &str, new: &str) -> Option<String> {
+    let Place::App(below) = to else {
+        return None;
+    };
+    if below.contains('/') || !below.ends_with(".json") {
+        return None;
+    }
+    let (had, more) = (parsed(old).ok()?, parsed(new).ok()?);
+    let mut all = had.clone();
+    fill(&mut all, &more);
+    match all == had {
+        true => Some(old.to_owned()),
+        false => written(&all, old).ok(),
+    }
+}
+
+fn fill(all: &mut Map<String, Value>, more: &Map<String, Value>) {
+    for (key, value) in more {
+        match (all.get_mut(key), value) {
+            (Some(Value::Object(all)), Value::Object(more)) => fill(all, more),
+            (Some(_), _) => {}
+            (None, _) => drop(all.insert(key.clone(), value.clone())),
+        }
+    }
 }
 
 impl Setups {
@@ -198,7 +232,7 @@ impl Setups {
         let person = Without::new(&folder);
         let mut out = Vec::new();
         for (at, step) in look.setup.steps.iter().enumerate() {
-            let offer = self.offer(&person, &folder, look, &step.work);
+            let offer = self.offer(&person, key, look, &step.work);
             let Offer::Changes(path, id, difference) = offer else {
                 continue;
             };
@@ -215,7 +249,7 @@ impl Setups {
                 out.push(Pending {
                     id: change.id,
                     step: None,
-                    path: self.places.home.join(&left.path),
+                    path: self.places.real(&left.path),
                     difference: difference(&change.old, &change.new),
                 });
             }
@@ -237,7 +271,7 @@ impl Setups {
             text.ok_or_else(|| format!("{} is not there", path.display()))
         };
         let (seen, made) = (text("seen")?, text("home")?);
-        let own = self.places.home.join(path);
+        let own = self.places.real(path);
         let old = person
             .text(&own)
             .map_err(|why| format!("{} {why}", own.display()))?
@@ -254,29 +288,33 @@ impl Setups {
     }
 
     /// What a step would do to what is there.
-    pub(super) fn offer(&self, person: &Without, folder: &Path, look: &Look, work: &Work) -> Offer {
+    pub(super) fn offer(&self, person: &Without, key: &str, look: &Look, work: &Work) -> Offer {
         let (change, id, shown) = match work {
             Work::Run { .. } => return Offer::Comes,
             Work::Copy { from, to } => {
                 let Some((from, path)) = self.source(look, from).zip(self.target(to)) else {
                     return Offer::Comes;
                 };
-                let from = from.path;
-                if from.is_dir() {
+                if from.path.is_dir() {
                     return Offer::Comes;
                 }
+                let from = self.written(&self.built(key, look), &from.path, to);
                 let (old, new) = match replaced(person, &from, &path) {
                     Ok(Some(both)) => both,
                     Ok(None) => return Offer::Comes,
                     Err(why) => return Offer::Stays(why),
                 };
+                let new = joined(to, &old, &new).unwrap_or(new);
+                if old == new {
+                    return Offer::Comes;
+                }
                 let id = id_of_copy(&path, &old, &new);
                 (Some(path), id, difference(&old, &new))
             }
             Work::Setting(setting) => {
                 let path = self.places.home.join(setting.agent.file());
                 let value = self.filled(setting, look);
-                let both = both_of(folder);
+                let both = both_of(&self.folder(key));
                 let old = person.text(&path).map_err(Into::into);
                 let settled = old.and_then(|old| settled_text(old, setting.kind, &value, &both));
                 let settled = match settled {
@@ -306,33 +344,34 @@ impl Setups {
 
     /// The files that a step puts somewhere, by their path below that. One without a path
     /// is that place itself. An error if nobody can list them.
-    fn files_of(&self, look: &Look, work: &Work) -> Result<Files> {
-        let Work::Copy { from, .. } = work else {
+    fn files_of(&self, built: &Path, look: &Look, work: &Work) -> Result<Files> {
+        let Work::Copy { from, to } = work else {
             return Ok(Files::new());
         };
         let Some(from) = self.source(look, from) else {
             return Ok(Files::new());
         };
         if !from.path.is_dir() {
-            return Ok([(String::new(), from.path)].into());
+            return Ok([(String::new(), self.written(built, &from.path, to))].into());
         }
         let tree = Tree::list(&from.path, from.root, &mut Room::default())?;
         let files = tree.files().iter();
         let files = files.map(|file| {
             let name = file.below.to_string_lossy().into_owned();
-            (name, file.path.clone())
+            let led = (!is_document(&file.below)).then(|| self.led(&file.path, to));
+            (name, Written::new(file.path.clone(), led.flatten()))
         });
         Ok(files.collect())
     }
 
     /// The places of all files that its steps put somewhere.
-    fn all_places(&self, look: &Look) -> BTreeSet<PathBuf> {
+    fn all_places(&self, built: &Path, look: &Look) -> BTreeSet<PathBuf> {
         let mut out = BTreeSet::new();
         for step in &look.setup.steps {
             let Work::Copy { to, .. } = &step.work else {
                 continue;
             };
-            let files = self.files_of(look, &step.work).unwrap_or_default();
+            let files = self.files_of(built, look, &step.work).unwrap_or_default();
             if let Some(to) = self.target(to) {
                 out.extend(files.keys().map(|name| to.join(name)));
             }
@@ -342,15 +381,26 @@ impl Setups {
 
     /// What the version that is installed has where this step puts something. `comes` are
     /// all places of the new one.
-    fn before(&self, own: &Journal, look: &Look, at: usize, comes: &BTreeSet<PathBuf>) -> Before {
+    fn before(
+        &self,
+        own: &Journal,
+        (built, look): (&Path, &Look),
+        at: usize,
+        comes: &BTreeSet<PathBuf>,
+    ) -> Before {
         let steps = &look.setup.steps;
         match steps.get(at).map(|step| &step.work) {
             Some(work @ Work::Copy { to, .. }) => {
                 let target = self.target(to);
-                let Some((to, new)) = target.zip(self.files_of(look, work).ok()) else {
+                let Some((to, new)) = target.zip(self.files_of(built, look, work).ok()) else {
                     return Before::Nothing;
                 };
-                before::files(own, &to, &new, comes)
+                // A list that it was added to is the person's.
+                let is_it = |layer: &&Layer| layer.path == to && layer.what != What::Whole;
+                match own.files().any(|layer| is_it(&layer)) {
+                    true => Before::Nothing,
+                    false => before::files(own, &to, &new, comes),
+                }
             }
             Some(Work::Setting(setting)) => {
                 let mut all = Vec::new();
@@ -388,18 +438,23 @@ impl Setups {
                     return true;
                 };
                 if !from.path.is_dir() {
+                    let written = self.written(built, &from.path, to);
+                    let texts = text_there(&path).ok().flatten();
+                    let texts = texts.zip(written.text().ok().flatten());
+                    let is_joined = texts.is_some_and(|(now, new)| {
+                        joined(to, &now, &new).is_some_and(|all| all == now)
+                    });
                     let is_it = |layer: &&Layer| layer.path == path && layer.what == What::Whole;
-                    return is_same_file(&from.path, &path)
+                    return is_joined
+                        || written.is_same_as(&path)
                         || own
                             .files()
                             .find(is_it)
                             .is_some_and(|one| own.text_of(one).is_some());
                 }
-                let copy = own_copy(built, to).unwrap_or_default();
-                let mut links = own
-                    .all_links()
-                    .filter(|(_, leads)| leads.starts_with(&copy));
-                links.all(|(at, _)| at.symlink_metadata().is_ok())
+                let files = self.files_of(built, look, work).unwrap_or_default();
+                let mut files = files.keys().map(|name| path.join(name));
+                files.all(|file| file.symlink_metadata().is_ok())
             }
             Work::Setting(setting) => {
                 let path = self.places.home.join(setting.agent.file());
@@ -430,7 +485,13 @@ impl Setups {
         if let Some(layer) = own.files().find(is_it) {
             return own.text_of(layer).is_some();
         }
-        let below = path.strip_prefix(&self.places.home).unwrap_or(path);
+        let below = match path.strip_prefix(&self.places.app) {
+            Ok(below) => Path::new(APP).join(below),
+            Err(_) => path
+                .strip_prefix(&self.places.home)
+                .unwrap_or(path)
+                .to_owned(),
+        };
         let now = self.changed(&Without::nothing(), built, &below.to_string_lossy());
         matches!(now, Ok(None))
     }
@@ -454,7 +515,7 @@ impl Setups {
         let is_same = placed.content == look.hash;
         // Only an update is compared with what is there.
         let own_before = own.as_ref().filter(|own| !is_same && !own.is_empty());
-        let comes = own_before.map(|_| self.all_places(look));
+        let comes = own_before.map(|_| self.all_places(&built, look));
         let comes = comes.unwrap_or_default();
         // Of a content that nobody approved yet everything waits, and no change more than
         // the rest.
@@ -490,6 +551,11 @@ impl Setups {
                         let words = "What is there by the same names stays as it is.";
                         shown.why = format!("{words} {}", shown.why);
                     }
+                    let files = self.files_of(&built, look, &step.work).unwrap_or_default();
+                    if let Some((words, lines)) = other_lines(&files) {
+                        shown.why = format!("{words} {}", shown.why);
+                        change += &lines;
+                    }
                 }
                 Work::Setting(setting) => {
                     shown.file = format!("~/{}", setting.agent.file());
@@ -498,15 +564,16 @@ impl Setups {
                     }
                 }
             }
-            if let Offer::Stays(why) = self.offer(&person, &folder, look, &step.work)
+            if let Offer::Stays(why) = self.offer(&person, key, look, &step.work)
                 && !is_done
             {
                 shown.state = GalleryStepState::Failed;
                 shown.outcome = visible(&format!("{why}, so it stays as it is."));
                 return shown;
             }
-            let before =
-                own_before.map_or(Before::Nothing, |own| self.before(own, look, at, &comes));
+            let before = own_before.map_or(Before::Nothing, |own| {
+                self.before(own, (&built, look), at, &comes)
+            });
             renew(before, &mut change, &mut shown.why);
             shown.difference = visible(&change);
             shown.state = match (&step.work, outcome) {
@@ -538,6 +605,41 @@ impl Setups {
             ..GalleryStep::default()
         }));
         steps
+    }
+}
+
+/// What the card says in front of the lines that are written as others than the entry has.
+pub(super) const FROM_THE_ENTRY: &str = "\n From the entry's file to what is written:\n";
+
+/// Where files are written as others than the entry has: why, and the lines if they can be
+/// shown. Those of the person are not in them.
+fn other_lines(files: &Files) -> Option<(String, String)> {
+    let changes: Vec<(&String, String)> = files
+        .iter()
+        .filter_map(|(name, file)| {
+            let (old, new) = file.change()?;
+            Some((name, difference(&old, new)))
+        })
+        .collect();
+    let count = changes.len();
+    let all = changes.iter().map(|(name, lines)| match name.as_str() {
+        "" => lines.clone(),
+        name => format!(" {name}:\n{lines}"),
+    });
+    let all = all.collect::<Vec<_>>().join("\n");
+    let what = match count {
+        0 => return None,
+        1 => "It is written so that it finds Herdr's folder and window for the iPad.".to_owned(),
+        count => format!(
+            "{count} of its files are written so that they find Herdr's folder and window for the iPad."
+        ),
+    };
+    match all.len() > MOST_SHOWN {
+        true => Some((
+            format!("{what} There is no room here for their lines."),
+            String::new(),
+        )),
+        false => Some((what, FROM_THE_ENTRY.to_owned() + &all)),
     }
 }
 

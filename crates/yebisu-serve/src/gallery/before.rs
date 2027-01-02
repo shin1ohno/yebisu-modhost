@@ -16,14 +16,15 @@ use super::{
     difference::difference,
     journal::{Journal, hash_of_file, parsed, settled_text, text_there},
     layers::{Layer, What},
-    made::is_same_file,
+    written::Written,
 };
 
 /// Files of one folder that are compared.
 const MOST_FILES: usize = 2000;
 
-/// Files by their path below a place. One without a path is that place itself.
-pub type Files = BTreeMap<String, PathBuf>;
+/// Files as they would be written, by their path below a place. One without a path is that
+/// place itself.
+pub type Files = BTreeMap<String, Written>;
 
 /// What is there of the version that is installed.
 #[derive(Debug, PartialEq)]
@@ -40,7 +41,7 @@ pub enum Before {
 /// What the version that is installed has at a place now.
 #[derive(Default)]
 struct Had {
-    files: Files,
+    files: BTreeMap<String, PathBuf>,
     /// Those that its scripts made. Whether the new ones make them again is not known.
     made: BTreeSet<String>,
     /// There is something that is not in the list.
@@ -124,7 +125,7 @@ pub fn files(own: &Journal, to: &Path, new: &Files, comes: &BTreeSet<PathBuf>) -
     for name in names {
         let (was, is) = (had.files.get(name), new.get(name));
         let head = match (was, is) {
-            (Some(was), Some(is)) if is_same_file(was, is) => continue,
+            (Some(was), Some(is)) if is.is_same_as(was) => continue,
             (Some(_), None) if had.made.contains(name) || comes.contains(&to.join(name)) => {
                 continue;
             }
@@ -134,8 +135,6 @@ pub fn files(own: &Journal, to: &Path, new: &Files, comes: &BTreeSet<PathBuf>) -
             (_, None) => format!("{name} goes"),
             _ => name.clone(),
         };
-        let nothing = PathBuf::new();
-        let (was, is) = (was.unwrap_or(&nothing), is.unwrap_or(&nothing));
         match between(was, is, &head) {
             Some(text) => all.push(text),
             None => return Before::Unshown,
@@ -152,9 +151,10 @@ pub fn files(own: &Journal, to: &Path, new: &Files, comes: &BTreeSet<PathBuf>) -
 
 /// The difference of two files, or nothing if it cannot be shown. `name` is for one of
 /// several.
-fn between(old: &Path, new: &Path, name: &str) -> Option<String> {
-    let old = text_there(old).ok()?.unwrap_or_default();
-    let new = text_there(new).ok()?.unwrap_or_default();
+fn between(old: Option<&PathBuf>, new: Option<&Written>, name: &str) -> Option<String> {
+    let old = old.map(|old| text_there(old)).transpose().ok()?;
+    let new = new.map(Written::text).transpose().ok()?;
+    let [old, new] = [old, new].map(|text| text.flatten().unwrap_or_default());
     let head = match name {
         "" => String::new(),
         name => format!(" {name}:\n"),

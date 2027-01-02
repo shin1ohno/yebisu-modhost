@@ -9,6 +9,7 @@ mod card;
 mod coming;
 mod difference;
 mod entry;
+mod in_app;
 mod journal;
 mod kept;
 mod layers;
@@ -18,11 +19,14 @@ mod pages;
 mod pictures;
 mod placing;
 pub mod refresh;
+mod results;
 mod runner;
 mod setup;
+mod started;
 mod without;
 mod words;
 mod work;
+mod written;
 
 use std::{
     sync::{
@@ -37,6 +41,7 @@ use yebisu_scene_wire::{GalleryAnswer, GalleryAsk, GalleryItem, GalleryKind};
 pub use entry::Reader;
 pub use runner::Runner;
 pub use setup::{Setups, python_folders};
+pub use started::prepare;
 pub use work::Gallery;
 
 use coming::Ticket;

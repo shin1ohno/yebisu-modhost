@@ -90,7 +90,7 @@ fn below(folder: &Path) -> Files {
                 true => open.push(path),
                 false => {
                     let name = path.strip_prefix(folder).unwrap_or(&path);
-                    out.insert(name.to_string_lossy().into_owned(), path.clone());
+                    out.insert(name.to_string_lossy().into_owned(), path.clone().into());
                 }
             }
         }
@@ -115,7 +115,7 @@ fn the_form_of_a_step_hides_nothing() -> Test {
         fs::write(path, text)?;
     }
     let none = BTreeSet::new();
-    let alone: Files = [(String::new(), file.clone())].into();
+    let alone: Files = [(String::new(), file.clone().into())].into();
     for form in ["v1/files/skill", "v1/home/skill", "SKILL.md"] {
         let mut journal = Journal::open(&own)?;
         match form {

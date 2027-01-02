@@ -337,8 +337,9 @@ impl Gallery {
             put
         };
         let has_old = self.home.records()?.contains_key(key);
-        // Python packages are found through a variable of the window.
-        if has_old || self.setups.has_python(key, look) {
+        // Python packages are found through a variable of the window, and it writes down
+        // what its mods share from what it has in memory.
+        if has_old || self.setups.has_python(key, look) || self.setups.has_shared(key, look) {
             self.window.hold(write)
         } else {
             write()
