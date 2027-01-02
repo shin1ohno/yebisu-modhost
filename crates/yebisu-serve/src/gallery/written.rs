@@ -5,6 +5,7 @@
 
 use std::{
     fs, io,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -17,17 +18,28 @@ pub struct Written {
     from: PathBuf,
     /// What is written in its place, if that is another one.
     text: Option<String>,
+    /// It is started by its name.
+    is_program: bool,
 }
 
 impl From<PathBuf> for Written {
     fn from(from: PathBuf) -> Self {
-        Self { from, text: None }
+        Self::new(from, None)
     }
 }
 
 impl Written {
     pub fn new(from: PathBuf, text: Option<String>) -> Self {
-        Self { from, text }
+        Self {
+            from,
+            text,
+            is_program: false,
+        }
+    }
+
+    /// The same for one that nothing but its name starts, whatever rights the entry's has.
+    pub fn program(self, is_program: bool) -> Self {
+        Self { is_program, ..self }
     }
 
     /// Like [`text_there`].
@@ -70,11 +82,22 @@ impl Written {
     /// A file with it, for copying: the entry's own, or one that is made at `fresh` with the
     /// rights of that.
     pub fn file(&self, fresh: PathBuf) -> Result<PathBuf> {
-        let Some(text) = &self.text else {
-            return Ok(self.from.clone());
-        };
-        yebisu_gallery::write(&fresh, text.as_bytes())?;
-        fs::set_permissions(&fresh, fs::metadata(&self.from)?.permissions())?;
+        let mut mode = fs::metadata(&self.from)?.permissions().mode();
+        let is_ready = !self.is_program || mode & 0o100 != 0;
+        if self.is_program {
+            mode |= 0o755;
+        }
+        match &self.text {
+            None if is_ready => return Ok(self.from.clone()),
+            None => {
+                if let Some(folder) = fresh.parent() {
+                    fs::create_dir_all(folder)?;
+                }
+                fs::copy(&self.from, &fresh)?;
+            }
+            Some(text) => yebisu_gallery::write(&fresh, text.as_bytes())?,
+        }
+        fs::set_permissions(&fresh, fs::Permissions::from_mode(mode))?;
         Ok(fresh)
     }
 }

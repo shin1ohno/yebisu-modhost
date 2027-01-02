@@ -181,9 +181,13 @@ pub fn is_shared(path: &str) -> bool {
     SHARED.contains(&path)
 }
 
-/// Whether something at this path of a home folder is written to by who uses it.
+/// Whether something at this path of a home folder is written to by who uses it. A folder
+/// of its own there with a dot is one of a program too, be it an agent that nobody here
+/// knows.
 pub fn is_kept_there(path: &str) -> bool {
-    KEPT_THERE.iter().any(|folder| path.starts_with(folder))
+    let first = path.split('/').next().unwrap_or_default();
+    let is_own = first.starts_with('.') && !is_shared(first);
+    is_own || KEPT_THERE.iter().any(|folder| path.starts_with(folder))
 }
 
 /// Whether a path of the home folder leads into the folder of an entry.
@@ -295,10 +299,15 @@ impl<'a> Search<'a> {
         while let Some(below) = open.pop() {
             for (name, made, is_folder) in self.names(&home.join(&below))? {
                 let path = match below.as_str() {
-                    "" => name,
+                    "" => name.clone(),
                     below => format!("{below}/{name}"),
                 };
                 if NO_RESULT.contains(&path.as_str()) || path.starts_with(OF_PYTHON) {
+                    continue;
+                }
+                // Scripts keep what was there before beside it.
+                let is_beside = |seed: &str| path != seed && path.starts_with(seed);
+                if in_app::is_leaving(&name) && SEEDS.into_iter().any(is_beside) {
                     continue;
                 }
                 let real = self.places.home.join(&path);

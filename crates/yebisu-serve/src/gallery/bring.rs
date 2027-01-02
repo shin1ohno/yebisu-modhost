@@ -19,6 +19,7 @@ use yebisu_scene_wire::GalleryAnswer;
 use super::{
     coming::Ticket,
     entry::Look,
+    started,
     work::{Gallery, Say, refused},
 };
 use crate::{Error, Result, window::State};
@@ -294,6 +295,7 @@ impl Gallery {
                 "Something else took the name of one of its mods meanwhile.",
             ));
         }
+        ready.write_others(&|path| started::in_a_mod(&self.places, path))?;
         Ok(ready)
     }
 

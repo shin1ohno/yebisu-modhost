@@ -91,6 +91,7 @@ fn what_steps_put_into_the_home_folder_leads_to_the_ipads() -> Test {
         ("install.sh", script),
         ("tool.sh", ASKS),
         ("mods/notes/hook.sh", ASKS),
+        ("mods/notes/say.sh", ASKS),
     ];
     let key = entry(&mut host, "notes", &recipe, &more)?;
     let mut client = host.attach()?;
@@ -99,7 +100,7 @@ fn what_steps_put_into_the_home_folder_leads_to_the_ipads() -> Test {
     let app = app.to_string_lossy();
     let app = app.trim_end_matches('/');
     let is_told = |note: &String| {
-        note.contains("1 of its files names") && note.contains("~/.config/yebisu/herdr-app")
+        note.contains("2 of its files name ") && note.contains("~/.config/yebisu/herdr-app")
     };
     assert!(
         card.facts.notes.iter().any(is_told),
@@ -130,7 +131,11 @@ fn what_steps_put_into_the_home_folder_leads_to_the_ipads() -> Test {
         "of the desktop\n",
     )?;
     let all = settings(&host)?;
+    // One in the folder of the mod that nobody starts for the iPad: a terminal of the desktop
+    // app has no such variable unless the person set it.
+    let say = format!("unset HERDR_APP_HOME; sh {app}/mods/notes/say.sh");
     let mut commands = vec![
+        say,
         host.path("home/.local/bin/notes-tool")
             .display()
             .to_string(),
@@ -147,7 +152,7 @@ fn what_steps_put_into_the_home_folder_leads_to_the_ipads() -> Test {
             &format!("/hooks/Stop/{group}/hooks/0/command"),
         )?);
     }
-    assert_eq!(commands.len(), 4, "{commands:?}");
+    assert_eq!(commands.len(), 5, "{commands:?}");
     for command in &commands {
         assert!(!command.contains("/setups/"), "{command}");
         let (said, _) = in_a_terminal(&host, command)?;
@@ -189,6 +194,35 @@ fn what_steps_put_into_the_home_folder_leads_to_the_ipads() -> Test {
     Ok(())
 }
 
+/// The program itself lies where ours starts it, and an update shows how that changes.
+#[test]
+fn an_update_shows_how_a_program_for_terminals_changes() -> Test {
+    let mut host = Host::new()?;
+    let recipe = "```sh\ncp notes-tool ~/.local/bin/notes-tool\n```\n";
+    let tool = |word: &str| format!("#!/bin/sh\necho {word}\nherdr-app do notes.open\n");
+    let key = entry(&mut host, "notes", recipe, &[("notes-tool", &tool("one"))])?;
+    let mut client = host.attach()?;
+    let card = install(&mut client, &key)?;
+    let shown = &card.facts.steps[0].difference;
+    assert!(shown.contains("for-ipad"), "{shown}");
+    approve(&mut client, &key, &card)?;
+    let (said, _) = in_a_terminal(&host, "~/.local/bin/notes-tool")?;
+    assert!(said.starts_with("one\n"), "{said}");
+
+    entry(&mut host, "notes", recipe, &[("notes-tool", &tool("two"))])?;
+    host.forget_index()?;
+    let card = install(&mut client, &key)?;
+    let shown = &card.facts.steps[0].difference;
+    assert!(
+        shown.contains("-echo one") && shown.contains("+echo two"),
+        "{shown}"
+    );
+    approve(&mut client, &key, &card)?;
+    let (said, _) = in_a_terminal(&host, "~/.local/bin/notes-tool")?;
+    assert!(said.starts_with("two\n"), "{said}");
+    Ok(())
+}
+
 /// Data, a tool, a picture, a layout, a list of programs that the person has too, and
 /// what is no result or no part of the entry.
 #[test]
@@ -197,7 +231,7 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
     let script = "set -e\n\
         # curl -O https://example.net/x\n\
         A=~/.config/herdr-app\n\
-        cp $A/programs.json $A/programs.json.bak\n\
+        cp $A/programs.json $A/programs.json.bak; mkdir -p ~/.claude; echo {} > ~/.claude/settings.json.notes-backup\n\
         sed -i 's/\"programs\": {/\"programs\": {\"notes\": {\"run\": [\"notes\"]}, /' $A/programs.json\n\
         mkdir -p $A/data/notes/cache $A/tools/notes/lib $A/backgrounds $A/mods/other $A/layouts $A/backups\n\
         echo '{\"where\": \"~/.config/herdr-app/data/notes\"}' > $A/data/notes/config.json\n\
@@ -254,6 +288,7 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
     for name in ["mods/other", "backups", "programs.json.bak"] {
         assert!(!host.app(name).exists(), "{name}");
     }
+    assert!(!host.path("home/.claude").exists());
     assert!(read(&host.app("layouts/main.json")).contains("root"));
 
     // The list of the person gets a line, once they said yes to that.

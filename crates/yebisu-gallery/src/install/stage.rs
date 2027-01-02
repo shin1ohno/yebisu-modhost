@@ -98,6 +98,17 @@ impl Staged {
     pub fn record(&self) -> &Record {
         &self.record
     }
+
+    /// Gives the files of its mods the text that `other` has for them, if it has one.
+    pub fn write_others(&self, other: &dyn Fn(&Path) -> Option<String>) -> Result<()> {
+        let mods = self.moves.iter().map(|(from, _)| from);
+        for path in mods.filter(|from| from.is_dir()).flat_map(|from| files_in(from)) {
+            if let Some(text) = other(&path) {
+                fs::write(path, text)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Staged {

@@ -30,7 +30,7 @@ use super::{
     layers::{Layer, What},
     made::APP,
     merge::merged,
-    setup::{Setups, hash_of},
+    setup::{Setups, hash_of, program_apart, version},
     without::Without,
     written::Written,
 };
@@ -390,8 +390,21 @@ impl Setups {
     ) -> Before {
         let steps = &look.setup.steps;
         match steps.get(at).map(|step| &step.work) {
-            Some(work @ Work::Copy { to, .. }) => {
+            Some(work @ Work::Copy { from, to }) => {
                 let target = self.target(to);
+                let source = self.source(look, from).map(|from| from.path);
+                if let Some((from, at)) = source.zip(target.as_ref())
+                    && let Some(program) = program_apart(built, &from, to)
+                {
+                    // What is at the place only starts it, and the one of the other version
+                    // lies in the folder of that.
+                    let entry = built.parent().unwrap_or(built);
+                    let was = entry.join(version(&Placed::read(entry).content));
+                    let was = was.join(program.strip_prefix(built).unwrap_or(&program));
+                    let was = if was.is_file() { &was } else { at };
+                    let new = Written::new(from.clone(), self.led(&from, to));
+                    return before::file(was, &new);
+                }
                 let Some((to, new)) = target.zip(self.files_of(built, look, work).ok()) else {
                     return Before::Nothing;
                 };

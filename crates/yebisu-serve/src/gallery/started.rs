@@ -8,7 +8,13 @@
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
-use yebisu_gallery::{setup::quoted, write};
+use yebisu_gallery::{
+    setup::{
+        quoted,
+        settings::app_home::{called, changed, is_document},
+    },
+    write,
+};
 
 use crate::{Result, places::Places};
 
@@ -83,6 +89,18 @@ pub fn in_front(places: &Places, command: &str) -> String {
         false if sets => format!("{front} env {command}"),
         false => format!("{front} {command}"),
     }
+}
+
+/// The text of a script or of a word to an agent in the folder of a mod, where it starts
+/// Herdr's program: what lies there can be started from a terminal too. What only the mod
+/// itself is made of stays.
+pub fn in_a_mod(places: &Places, path: &Path) -> Option<String> {
+    let end = path.extension().and_then(|end| end.to_str());
+    if ["js", "json"].contains(&end.unwrap_or_default()) || is_document(path) {
+        return None;
+    }
+    let herdr = places.herdr_for_ipad();
+    changed(path, &|text| called(text, &herdr.to_string_lossy()))
 }
 
 /// The same for a file that the session starts something by: a unit of systemd, an entry of

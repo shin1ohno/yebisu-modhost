@@ -149,6 +149,17 @@ pub fn files(own: &Journal, to: &Path, new: &Files, comes: &BTreeSet<PathBuf>) -
     }
 }
 
+/// For one file that is no longer, or not any more, at the place where it is started.
+pub fn file(old: &Path, new: &Written) -> Before {
+    if !old.is_file() {
+        return Before::Nothing;
+    }
+    if new.is_same_as(old) {
+        return Before::Same;
+    }
+    between(Some(&old.to_owned()), Some(new), "").map_or(Before::Unshown, Before::Other)
+}
+
 /// The difference of two files, or nothing if it cannot be shown. `name` is for one of
 /// several.
 fn between(old: Option<&PathBuf>, new: Option<&Written>, name: &str) -> Option<String> {

@@ -42,7 +42,7 @@ use super::{
     entry::Look,
     journal::{self, Journal},
     kept::{self, Stayed},
-    made::{APP, Left, Search},
+    made::{APP, Left, Search, is_shared},
     results::{Results, talks},
     runner::{Job, Runner},
     started,
@@ -208,12 +208,10 @@ impl Setups {
     /// A file of a step as it is written at a place.
     pub(super) fn written(&self, built: &Path, from: &Path, to: &Place) -> Written {
         if let Some(program) = program_apart(built, from, to) {
-            return Written::new(
-                from.to_owned(),
-                Some(started::starter(&self.places, &program)),
-            );
+            let starter = started::starter(&self.places, &program);
+            return Written::new(from.to_owned(), Some(starter)).program(true);
         }
-        Written::new(from.to_owned(), self.led(from, to))
+        Written::new(from.to_owned(), self.led(from, to)).program(is_among_programs(to))
     }
 
     /// The text of the entry's file with the places that it has here, if it names some.
@@ -488,16 +486,32 @@ impl Setups {
         };
         let name = |path: &String| visible(&format!("~/{path}"));
         let (at_login, others): (Vec<&String>, Vec<&String>) = puts.iter().partition(runs);
+        // A folder that is the entry's alone is named once.
+        let whole = |top: &Path, is_shared: &dyn Fn(&str) -> bool| -> Vec<String> {
+            let folders = journal.folders();
+            let folders = folders.filter_map(|path| path.strip_prefix(top).ok());
+            let folders = folders.filter_map(Path::to_str);
+            folders
+                .filter(|path| !is_shared(path))
+                .map(str::to_owned)
+                .collect()
+        };
+        let others = words::grouped(&others, &whole(&self.places.home, &is_shared));
         let mut told = self.kept(key);
         told.extend(words::told(
             &at_login.into_iter().map(name).collect::<Vec<_>>(),
-            &others.into_iter().map(name).collect::<Vec<_>>(),
+            &others.iter().map(name).collect::<Vec<_>>(),
             &journal.file(),
         ));
         let app = journal.in_place();
         let app = app.filter_map(|path| path.strip_prefix(&self.places.app).ok());
         let app: BTreeSet<String> = app.map(|path| visible(&path.to_string_lossy())).collect();
-        told.extend(words::told_in_app(&app.into_iter().collect::<Vec<_>>()));
+        let is_top = |path: &str| path == "data" || path == "mods";
+        let folders = whole(&self.places.app, &is_top);
+        told.extend(words::told_in_app(&words::grouped(
+            &app.iter().collect::<Vec<_>>(),
+            &folders,
+        )));
         told
     }
 
@@ -610,16 +624,24 @@ pub(super) fn program_apart(built: &Path, from: &Path, to: &Place) -> Option<Pat
     let Place::Home(below) = to else {
         return None;
     };
-    let (folder, _) = below.rsplit_once('/')?;
-    let is_program = [".local/bin", "bin"].contains(&folder) && from.is_file() && talks(from, &[]);
+    let is_program = is_among_programs(to) && from.is_file() && talks(from, &[]);
     is_program.then(|| built.join("files").join(below))
+}
+
+/// Whether a file is put where a shell finds programs.
+fn is_among_programs(to: &Place) -> bool {
+    let Place::Home(below) = to else {
+        return false;
+    };
+    let folder = below.rsplit_once('/').map(|(folder, _)| folder);
+    folder.is_some_and(|folder| [".local/bin", "bin"].contains(&folder))
 }
 
 /// Packages that steps installed for Python, in the folder of a version.
 const PYTHON: &str = "home/python";
 
 /// What the folder of a version is called.
-fn version(hash: &str) -> String {
+pub(super) fn version(hash: &str) -> String {
     hash.chars().take(16).collect()
 }
 

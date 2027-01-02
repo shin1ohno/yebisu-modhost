@@ -214,6 +214,13 @@ impl Journal {
         puts.map(Change::path)
     }
 
+    /// The folders that it made, each after the one that it is in.
+    pub fn folders(&self) -> impl Iterator<Item = &Path> {
+        let all = self.kept.0.iter();
+        all.filter(|change| matches!(change, Change::Folder(_)))
+            .map(Change::path)
+    }
+
     /// Everything that it put somewhere, and not the folders around that.
     pub fn puts(&self) -> impl Iterator<Item = &Path> {
         let puts = self.kept.0.iter();

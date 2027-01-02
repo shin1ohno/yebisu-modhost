@@ -161,7 +161,7 @@ impl<'a> Results<'a> {
             return Ok(());
         };
         self.note_programs(&text, path);
-        let is_settings = self.is_settings(path);
+        let is_settings = self.is_settings(path, &text);
         let seen = self.built.join("seen").join(below);
         let seen = path
             .starts_with(self.built.join("home"))
@@ -211,15 +211,14 @@ impl<'a> Results<'a> {
         self.named.borrow_mut().extend(names);
     }
 
-    /// Whether it is one where agents have their hooks.
-    fn is_settings(&self, path: &Path) -> bool {
-        let below = path.strip_prefix(self.built.join("home"));
-        below.is_ok_and(|below| {
-            let below = below.to_string_lossy();
-            !below.starts_with(IPADS)
-                && super::setup::SEEDS.contains(&&*below)
-                && below.ends_with(".json")
-        })
+    /// Whether it has what an agent starts. Each agent has a file of its own for that.
+    fn is_settings(&self, path: &Path, text: &str) -> bool {
+        const STARTED: [&str; 3] = ["hooks", "mcpServers", "statusLine"];
+        let home = self.built.join("home");
+        let is_there = path.starts_with(&home) && !path.starts_with(home.join(IPADS));
+        is_there
+            && path.extension().is_some_and(|end| end == "json")
+            && parsed(text).is_ok_and(|all| STARTED.iter().any(|key| all.contains_key(*key)))
     }
 
     fn all(&self, text: &str) -> Option<String> {

@@ -190,7 +190,7 @@ fn what_starts_the_persons_line_leaves_that_as_it_is() -> Test {
 fn a_server_of_an_agent_is_started_for_the_ipads_window() -> Test {
     let made =
         "{\"mcpServers\": {\"a\": {\"command\": \"node\", \"args\": [\"BUILT/home/.a/x.js\"]}}}";
-    let (texts, _, front) = led(&[("home/.gemini/settings.json", made)], &[".a"], &[])?;
+    let (texts, _, front) = led(&[("home/.other/settings.json", made)], &[".a"], &[])?;
     let value: Value = serde_json::from_str(&texts[0])?;
     assert_eq!(
         value["mcpServers"]["a"],

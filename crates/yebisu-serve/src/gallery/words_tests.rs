@@ -106,6 +106,19 @@ fn facts_name_the_source_and_never_hide_how_much_there_is() {
 }
 
 #[test]
+fn a_folder_of_the_entry_is_named_once() {
+    let paths = [
+        "a/one", "b/c/1", "b/c/2", "b/c/d/3", "b/c/d/4", "b/x", "bc", "e/1",
+    ];
+    let paths = paths.map(str::to_owned);
+    let folders = ["b/c", "b/c/d", "e"].map(str::to_owned);
+    assert_eq!(
+        grouped(&paths.each_ref(), &folders),
+        ["a/one", "b/c (4 files)", "b/x", "bc", "e/1"]
+    );
+}
+
+#[test]
 fn ways_have_names() {
     let opener = |open: &str, rule: &str, of: &str, name: Option<&str>| {
         let mut args = serde_json::Map::new();

@@ -10,7 +10,11 @@ use std::{
 
 use serde_json::Value;
 use yebisu_gallery::{
-    place::{Plan, files::names, text::Pattern},
+    place::{
+        Plan,
+        files::names,
+        text::{Pattern, tail},
+    },
     setup::{Place, Setup, Step, Work, settings::app_home::is_document},
     tree::{Room, Tree},
 };
@@ -46,45 +50,74 @@ const OTHERS: [&str; 20] = [
 /// What a folder has that is an entry of its own.
 const OF_AN_ENTRY: [&str; 5] = ["RECIPE.md", "layouts", "mod.json", "mods", "recipe.md"];
 
-/// An expression for Herdr's folder, and what stands between that and a path in it.
-const FOLDER: &str = r#"(?:(?i:config\w*)["'`)}\]]*\s*[,+/]\s*["'`]?/?herdr-app|\bapp_?[hH]ome\(\)|\bHERDR_APP_HOME\b)"#;
+/// How Herdr's folder is asked for.
+const MARKS: [&str; 5] = [
+    "herdr-app",
+    "appHome()",
+    "AppHome()",
+    "app_home()",
+    "HERDR_APP_HOME",
+];
+/// An expression for it, and what stands between that and a path in it.
+const FOLDER: &str = r#"(?:(?i:config\w*)["'`)}\]]*\s*[,+/]\s*["'`]?/?herdr-app|\b(?:\w+A|a)ppHome\(\)|\bapp_home\(\)|\bHERDR_APP_HOME\b)"#;
 const BETWEEN: &str = r#"["'`})\]]*(?:/|\s*[,+/]\s*["'`]/?)"#;
 const PATH: &str = r#"([\w@.-]+(?:/[\w@.-]+)*)(?:["'`]\s*[,/]\s*["'`]([\w@.-]+))?"#;
+/// Characters around such a place that are looked at. A line can have all of a mod in it.
+const NEAR: usize = 250;
 
 static NAMED: LazyLock<Pattern> =
-    LazyLock::new(|| Pattern::new(&format!("{FOLDER}{BETWEEN}{PATH}")));
-/// `const APP = process.env.HERDR_APP_HOME || …`
-static CALLED: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(&format!(
-        r"\b(\w+)\s*:?=[^=;\n][^;\n]{{0,160}}?{FOLDER}(?:[^/\w.-]|$)"
-    ))
-});
+    LazyLock::new(|| Pattern::new(format!("{FOLDER}{BETWEEN}{PATH}")));
+/// `const APP = process.env.HERDR_APP_HOME || …`, before and after the folder.
+static CALLED: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::new(r"\b(\w+)\s*:?=(?:[^=;>](?:[^;=]|=>)*)?$"));
+static ENDS: LazyLock<Pattern> = LazyLock::new(|| Pattern::new(r"^(?:[^/\w.-]|$)"));
 static IN_IT: LazyLock<Pattern> =
-    LazyLock::new(|| Pattern::new(&format!(r"\b(\w+)\b(?:\(\))?{BETWEEN}{PATH}")));
+    LazyLock::new(|| Pattern::new(format!(r"^(?:\(\))?{BETWEEN}{PATH}")));
+
+fn head(text: &str, count: usize) -> &str {
+    let end = text.char_indices().nth(count);
+    end.map_or(text, |(end, _)| &text[..end])
+}
 
 /// The paths in Herdr's folder that a text names, but for lines that are only said.
 fn paths_in(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
+    let mut add = |path: &str, next: Option<&str>| {
+        out.insert(path.to_owned());
+        out.extend(next.map(|next| format!("{path}/{next}")));
+    };
     let is_code = |line: &&str| {
         let line = line.trim_start();
         !["//", "#", "*", "/*", "--", "<!--"]
             .iter()
             .any(|start| line.starts_with(start))
     };
-    let lines: Vec<&str> = text.lines().filter(is_code).collect();
-    let text = &lines.join("\n");
-    let mut add = |path: &str, next: Option<&str>| {
-        out.insert(path.to_owned());
-        out.extend(next.map(|next| format!("{path}/{next}")));
-    };
-    for one in NAMED.all(text) {
-        add(one.text(1), one.get(2));
+    // What code calls the folder, to find the paths that it puts together with that.
+    let mut names = BTreeSet::new();
+    for line in text.lines().filter(is_code) {
+        for (at, mark) in MARKS.iter().flat_map(|mark| line.match_indices(mark)) {
+            let (before, after) = (tail(&line[..at], NEAR), &line[at + mark.len()..]);
+            let near = &line[at - before.len()..at + mark.len() + head(after, NEAR).len()];
+            for one in NAMED.all(near) {
+                add(one.text(1), one.get(2));
+            }
+            if ENDS.is_in(after) || after.starts_with("()") {
+                names.extend(CALLED.groups(before).map(|one| one.text(1)));
+            }
+        }
     }
-    let names: BTreeSet<&str> = CALLED.all(text).iter().map(|one| one.text(1)).collect();
-    if !names.is_empty() {
-        let all = IN_IT.all(text).into_iter();
-        for one in all.filter(|one| names.contains(one.text(1))) {
-            add(one.text(2), one.get(3));
+    names.retain(|name| name.len() > 1);
+    if names.is_empty() {
+        return out;
+    }
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    for line in text.lines().filter(is_code) {
+        for (at, name) in names.iter().flat_map(|name| line.match_indices(*name)) {
+            if !line[..at].ends_with(is_part)
+                && let Some(one) = IN_IT.groups(head(&line[at + name.len()..], NEAR))
+            {
+                add(one.text(1), one.get(2));
+            }
         }
     }
     out

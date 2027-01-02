@@ -1,7 +1,10 @@
 //! The host's sentences about an entry. Everything taken from the entry is
 //! shortened and without control characters; the client shows it as plain text.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use yebisu_gallery::{
     install::Opener,
@@ -166,6 +169,36 @@ fn packed(names: &[String], sentence: impl Fn(&[String]) -> String) -> Vec<(usiz
         let (now, later) = rest.split_at(fits.count().max(1));
         out.push((now.len(), sentence(now)));
         rest = later;
+    }
+    out
+}
+
+/// The paths with those in one of these folders as one, where they are several. A folder
+/// comes after the one that it is in.
+pub fn grouped(paths: &[&String], folders: &[String]) -> Vec<String> {
+    /// So many are named one by one.
+    const MOST_ALONE: usize = 3;
+    let top = |path: &str| {
+        let mut all = folders.iter();
+        all.find(|folder| {
+            path.strip_prefix(folder.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let mut counts: BTreeMap<&String, usize> = BTreeMap::new();
+    for folder in paths.iter().filter_map(|path| top(path)) {
+        *counts.entry(folder).or_default() += 1;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for path in paths {
+        let group = top(path).and_then(|folder| Some((folder, *counts.get(folder)?)));
+        let name = match group.filter(|(_, count)| *count > MOST_ALONE) {
+            Some((folder, count)) => format!("{folder} ({count} files)"),
+            None => (*path).clone(),
+        };
+        if out.last() != Some(&name) {
+            out.push(name);
+        }
     }
     out
 }
