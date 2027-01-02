@@ -314,7 +314,10 @@ fn make_own(folder: &Path, of: &str, to: &str, shipped: &Shipped) -> Result<()> 
 /// The text of a file that can name a mod. Text that is not UTF-8 stays as it is.
 pub fn naming_text(path: &Path) -> Option<String> {
     let name = path.to_string_lossy();
-    let mut ends = [".js", ".mjs", ".json", ".md"].iter();
+    let mut ends = [
+        ".bash", ".cjs", ".js", ".json", ".md", ".mjs", ".py", ".sh", ".ts", ".zsh",
+    ]
+    .iter();
     ends.any(|end| name.ends_with(end))
         .then(|| fs::read_to_string(path).ok())?
 }
