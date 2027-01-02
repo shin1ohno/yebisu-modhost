@@ -248,7 +248,7 @@ pub(super) fn steps(plan: &Plan, setup: &Setup, root: &Path) -> Vec<Step> {
         comes.insert(PROGRAMS.to_owned());
         out.push(Step {
             title: format!("Put {} at Herdr's folder/{PROGRAMS}", own.display()),
-            why: "It is Herdr's list of programs. Those in yours stay as they are.".to_owned(),
+            why: "It is Herdr's list of programs, and adds to yours what that has not.".to_owned(),
             work: Work::Copy {
                 from: Place::Repository(own.to_string_lossy().into_owned()),
                 to: Place::App(PROGRAMS.to_owned()),
