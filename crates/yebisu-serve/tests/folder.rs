@@ -588,3 +588,22 @@ fn a_list_of_programs_that_a_script_sees_to_is_left_to_that() -> Test {
     assert_eq!(read(&host.app("programs.json")), list);
     Ok(())
 }
+
+/// Herdr's core starts what runs in a terminal, and that finds the person's programs only.
+#[test]
+fn a_program_that_a_mod_starts_in_a_terminal_is_found_there() -> Test {
+    let mut host = Host::new()?;
+    let main = "run(\"tab.new\", { argv: [\"notes-top\", \"-x\"] })";
+    let script = "mkdir -p ~/.local/bin; for name in notes-top notes-only; do\n\
+        printf '#!/bin/sh\\necho top' > ~/.local/bin/$name; chmod +x ~/.local/bin/$name; done\n";
+    let more = [("mods/notes/main.js", main), ("install.sh", script)];
+    let key = entry(&mut host, "notes", RUNS, &more)?;
+    let mut client = host.attach()?;
+    bring(&mut client, &key)?;
+    let (said, _) = in_a_terminal(&host, "~/.local/bin/notes-top")?;
+    assert_eq!(said, "top\n");
+    assert!(!host.path("home/.local/bin/notes-only").exists());
+    remove(&mut client, &key)?;
+    assert!(!host.path("home/.local/bin").exists());
+    Ok(())
+}

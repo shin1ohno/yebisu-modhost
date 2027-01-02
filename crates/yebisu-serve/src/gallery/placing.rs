@@ -14,7 +14,7 @@ use super::{
     entry::Look,
     in_app::{MOST_COPIED, MOST_FILES, is_data},
     journal::{Journal, text_there},
-    made::{APP, is_kept_there, is_shared, leads_to_entry, names_local_bin},
+    made::{APP, is_kept_there, is_shared, leads_to_entry, wanted_in_bin},
     merge::merged,
     setup::{AT_LOGIN, Back, Done, SEEDS, Setups, program_apart, take_back},
     started,
@@ -228,7 +228,7 @@ impl Setups {
     ) -> Result<Vec<String>> {
         let built = version.built;
         let mut notes = Vec::new();
-        let names_local = names_local_bin(version.look);
+        let wanted = wanted_in_bin(version.look, built, done.programs.keys());
         for (name, path) in &done.programs {
             link(
                 journal,
@@ -237,7 +237,7 @@ impl Setups {
                 &mut notes,
             )?;
             let is_apart = done.apart.contains(name);
-            if names_local || is_apart {
+            if is_apart || wanted.contains(name.as_str()) {
                 let to = self.places.home.join(".local/bin").join(name);
                 let starter = built.join("bin").join(name);
                 let from = match is_apart {

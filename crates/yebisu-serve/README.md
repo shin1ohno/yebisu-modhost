@@ -160,7 +160,8 @@ stand.
 - What the commands made for the user stays in `home`, and `gallery/made.rs` looks for it.
   Mods get what belongs into their folders, `programs` gets links to programs, and what was
   left in the home folder is linked or written there. `~/.local/bin` gets the programs that
-  the mods look for there, that talk to Herdr, or that something in the home folder names.
+  the mods look for there, that a mod which starts terminals, Herdr's list of programs or
+  something in the home folder names, or that talk to Herdr.
   What programs write to, in `~/.config`, `~/.local/share` and `~/.local/state`, comes as files
   and not as links as long as it is not much, so that nothing written there is lost with a
   version.

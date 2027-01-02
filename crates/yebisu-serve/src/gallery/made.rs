@@ -3,7 +3,7 @@
 //! link, looks at more than so many names, or goes on once somebody stops the entry.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -17,7 +17,7 @@ use yebisu_gallery::setup::settings::app_home::IPADS;
 use super::{
     entry::Look,
     in_app::{self, MOST_FILES},
-    journal::there,
+    journal::{text_there, there},
     runner::Runner,
     setup::SEEDS,
     without::Without,
@@ -457,13 +457,35 @@ fn code_of(look: &Look, name: &str) -> String {
     texts.join("\n")
 }
 
-/// Whether the code looks for programs in the person's own folder for them.
-pub fn names_local_bin(look: &Look) -> bool {
-    let mut names = look.plan.mods.keys();
-    names.any(|name| {
-        let code = code_of(look, name);
+/// The programs that have to lie in the person's own folder for them: all where a mod looks
+/// for them there, and those that Herdr's list of programs names, or a mod that starts
+/// something in a terminal. Herdr's core does that, which does not know where those of the
+/// entries lie. `built` is the folder of the version.
+pub fn wanted_in_bin<'n>(
+    look: &Look,
+    built: &Path,
+    names: impl Iterator<Item = &'n String>,
+) -> BTreeSet<&'n str> {
+    const LIST: &str = "programs.json";
+    let codes = look.plan.mods.keys().map(|name| code_of(look, name));
+    let mut codes: Vec<String> = codes.collect();
+    let is_local = codes.iter().any(|code| {
         code.contains(".local/bin") || code.contains("\".local\"") || code.contains("'.local'")
-    })
+    });
+    codes.retain(|code| code.contains("argv"));
+    let lists = [look.plan.base.clone(), built.join("home").join(APP)];
+    let lists = lists.iter().map(|folder| text_there(&folder.join(LIST)));
+    codes.extend(lists.filter_map(|text| text.ok().flatten()));
+    let is_started = |name: &str| {
+        let mut words = ['"', '\'', '`']
+            .into_iter()
+            .flat_map(|quote| [quote, ' '].map(|end| format!("{quote}{name}{end}")));
+        words.any(|word| codes.iter().any(|code| code.contains(&word)))
+    };
+    names
+        .map(String::as_str)
+        .filter(|name| is_local || is_started(name))
+        .collect()
 }
 
 /// Many mods look for their helper in their own folder `bin`, by a name with the
