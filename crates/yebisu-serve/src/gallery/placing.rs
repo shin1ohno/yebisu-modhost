@@ -14,7 +14,7 @@ use super::{
     entry::Look,
     journal::{Journal, text_there},
     made::{is_shared, leads_to_entry, names_local_bin},
-    setup::{Back, Done, SEEDS, Setups, take_back},
+    setup::{AT_LOGIN, Back, Done, SEEDS, Setups, take_back},
     without::Without,
 };
 use crate::Result;
@@ -213,9 +213,12 @@ impl Setups {
                 self.places.home.join(&left.path),
             );
             if !left.is_change {
-                // The person and the agent write to these, so no link leads away.
+                // The person, an agent and other installers add to these, so they are real
+                // files: what was added stays when the entry goes.
+                let name = left.path.as_str();
+                let is_shared = SEEDS.contains(&name) || AT_LOGIN.contains(&name);
                 let text = text_there(&from).ok().flatten();
-                match text.filter(|_| SEEDS.contains(&left.path.as_str())) {
+                match text.filter(|_| is_shared) {
                     Some(text) if to.symlink_metadata().is_err() => {
                         journal.put(&to, &from, None, Some(["", &text]))?;
                     }

@@ -12,7 +12,7 @@ use support::{
     Host,
     client::{Client, Test},
     put,
-    steps::{adds, approve, bring, entry, install, item, read},
+    steps::{RUNS, adds, approve, bring, entry, install, item, read},
 };
 
 /// The stand-in. `yebisu-window` of the test host is a script that runs it.
@@ -143,5 +143,34 @@ fn what_a_note_named_is_there_whatever_comes_next() -> Test {
         let is_told = |note: &String| note.contains("never deletes them");
         assert!(facts.notes.iter().any(is_told), "{:?}", facts.notes);
     }
+    Ok(())
+}
+
+/// A shell's own file that a script made. Other installers and the person add lines there,
+/// and these are not the entry's. That of a second entry takes its place.
+#[test]
+fn what_was_added_to_a_file_of_the_shell_stays() -> Test {
+    let mut host = Host::new()?;
+    let publish = |host: &mut Host, name: &str| {
+        let script = format!(
+            "curl -s https://127.0.0.1:1/x\necho 'export OF={name}' > ~/.zshenv\n\
+             echo 'export OF={name}' > ~/.profile\n"
+        );
+        entry(host, name, RUNS, &[("install.sh", &script)])
+    };
+    let (one, two) = (publish(&mut host, "one")?, publish(&mut host, "two")?);
+    let (env, profile) = (host.path("home/.zshenv"), host.path("home/.profile"));
+    let mut client = host.attach()?;
+    bring(&mut client, &one)?;
+    bring(&mut client, &two)?;
+    assert_eq!(read(&env), "export OF=one\n");
+    put(&env, "export OF=one\nmine\n")?;
+    ask(&mut client, GalleryAsk::Remove { key: one })?;
+    assert_eq!(read(&env), "mine\n");
+    assert_eq!(read(&profile), "export OF=two\n");
+    let mut client = host.attach()?;
+    ask(&mut client, GalleryAsk::Remove { key: two })?;
+    assert_eq!(read(&env), "mine\n");
+    assert!(!profile.exists() && !profile.is_symlink());
     Ok(())
 }

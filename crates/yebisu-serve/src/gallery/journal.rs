@@ -308,8 +308,8 @@ impl Journal {
     pub fn link(&mut self, at: &Path, to: &Path) -> Result<bool> {
         let change = Change::Link(at.to_owned(), to.to_owned());
         if at.symlink_metadata().is_ok() {
-            // It takes its place when the other entry goes.
-            if self.others().iter().any(|other| other.has_link(at)) {
+            // It takes its place when what another entry has there goes.
+            if self.others().iter().any(|other| other.has_put(at)) {
                 self.keep(change)?;
             }
             return Ok(false);
@@ -320,9 +320,17 @@ impl Journal {
         Ok(true)
     }
 
-    fn has_link(&self, at: &Path) -> bool {
-        let mut kept = self.kept.0.iter();
-        kept.any(|change| matches!(change, Change::Link(path, _) if path == at))
+    fn has_put(&self, at: &Path) -> bool {
+        self.puts().any(|put| put == at)
+    }
+
+    /// Lets the link of another entry come in where nothing is any more.
+    pub(super) fn give_way(&self, at: &Path) -> Result<()> {
+        let others = self.others();
+        if let Some(to) = others.iter().find_map(|other| other.waits_for(at)) {
+            symlink(to, at)?;
+        }
+        Ok(())
     }
 
     /// Writes a file. `old` is what the person saw there: something else is never
@@ -569,10 +577,7 @@ impl Journal {
                     return Ok(());
                 }
                 fs::remove_file(at)?;
-                let others = self.others();
-                if let Some(to) = others.iter().find_map(|other| other.waits_for(at)) {
-                    symlink(to, at)?;
-                }
+                self.give_way(at)?;
             }
             Change::File(_) => {}
         }

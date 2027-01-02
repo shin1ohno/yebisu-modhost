@@ -230,6 +230,7 @@ impl Journal {
             // One that is too large to be changed came where nothing was.
             Err(_) if later.is_empty() && is_as_it_came(&path, layer) => {
                 fs::remove_file(&path)?;
+                self.give_way(&layer.path)?;
                 return Ok(Off {
                     how: None,
                     has_line: false,
@@ -278,7 +279,10 @@ impl Journal {
         match file {
             _ if file == now => {}
             Some(bytes) => yebisu_gallery::write(&path, &bytes)?,
-            None => yebisu_gallery::remove(&layer.path)?,
+            None => {
+                yebisu_gallery::remove(&layer.path)?;
+                self.give_way(&layer.path)?;
+            }
         }
         Ok(Off {
             how: None,

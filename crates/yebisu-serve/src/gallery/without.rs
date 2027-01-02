@@ -53,16 +53,9 @@ impl Without {
             return Ok(At::Path(path.to_owned()));
         };
         for (at, _) in own.links() {
-            let Ok(rest) = path.strip_prefix(at) else {
-                continue;
-            };
-            let mut others = self.others.iter();
-            let next = others.find_map(|other| other.waits_for(at));
-            return Ok(match next {
-                Some(to) if rest.as_os_str().is_empty() => At::Path(to.to_owned()),
-                Some(to) => At::Path(to.join(rest)),
-                None => At::Nothing,
-            });
+            if let Ok(rest) = path.strip_prefix(at) {
+                return Ok(self.next(at, rest));
+            }
         }
         let real = real(path);
         let own: Vec<_> = own.files().filter(|layer| layer.real() == real).collect();
@@ -72,7 +65,7 @@ impl Without {
         let now = match there(&real) {
             Ok(now) => now,
             Err(_) if own.iter().any(|layer| is_as_it_came(&real, layer)) => {
-                return Ok(At::Nothing);
+                return Ok(self.next(path, Path::new("")));
             }
             Err(error) => return Err(error),
         };
@@ -82,10 +75,22 @@ impl Without {
             layers.map(|layer| (layer, Some(other.both())))
         });
         let own = own.into_iter().map(|layer| (layer, None));
+        let was_there = now.is_some();
         Ok(match without(now, own.chain(others).collect()) {
             Some(bytes) => At::File(bytes),
+            None if was_there => self.next(path, Path::new("")),
             None => At::Nothing,
         })
+    }
+
+    /// What comes where nothing is any more: the link of another entry that waits.
+    fn next(&self, at: &Path, rest: &Path) -> At {
+        let mut others = self.others.iter();
+        match others.find_map(|other| other.waits_for(at)) {
+            Some(to) if rest.as_os_str().is_empty() => At::Path(to.to_owned()),
+            Some(to) => At::Path(to.join(rest)),
+            None => At::Nothing,
+        }
     }
 
     /// Whether anything is there, be it a link to nothing.

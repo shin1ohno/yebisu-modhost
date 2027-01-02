@@ -7,7 +7,15 @@ use super::*;
 
 type Test<T = ()> = Result<T, Box<dyn Error>>;
 
-const NAMES: [&str; 6] = ["deploy", "both", "large", "linked", "settings", "folder/in"];
+const NAMES: [&str; 7] = [
+    "deploy",
+    "both",
+    "first",
+    "large",
+    "linked",
+    "settings",
+    "folder/in",
+];
 const SETTINGS: &str = "{\n  \"model\": \"x\"\n}\n";
 
 /// Three entries that changed the same files of a person, one after the other.
@@ -35,6 +43,11 @@ fn world(root: &Path) -> Test<Vec<PathBuf>> {
         journal.put(&home.join("both"), &own.join("tool"), old, None)?;
         journal.link(&home.join("linked"), &own.join("tool"))?;
         journal.link(&home.join("folder"), &own.join("folder"))?;
+        // The first one has a file there, and the links of the others wait for it.
+        match name {
+            "one" => journal.put(&home.join("first"), &own.join("tool"), None, None)?,
+            _ => journal.link(&home.join("first"), &own.join("tool"))?,
+        };
         if name == "two" {
             journal.put(&home.join("large"), &own.join("large"), None, None)?;
         }
