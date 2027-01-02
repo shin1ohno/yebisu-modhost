@@ -114,7 +114,13 @@ impl Layer {
             What::Whole => None,
             What::Script { seen, made } => {
                 let (seen, made) = (fs::read_to_string(seen)?, fs::read_to_string(made)?);
-                parted(&seen, &made, &now)
+                // What it changed here, which is less than the script did if something
+                // that it saw was not there.
+                let laid = match merged(&seen, &made, &was) {
+                    Ok(laid) => laid.unwrap_or_else(|| was.clone()),
+                    Err(laid) => laid,
+                };
+                parted(&was, &laid, &now)
             }
             What::Setting { kind, added, .. } => {
                 let mut all = parsed(&now)?;
@@ -295,3 +301,7 @@ impl Journal {
 pub(super) fn is_as_it_came(path: &Path, layer: &Layer) -> bool {
     layer.before.is_none() && hash_of_file(path).is_ok_and(|now| now == layer.hash)
 }
+
+#[cfg(test)]
+#[path = "layers_tests.rs"]
+mod tests;

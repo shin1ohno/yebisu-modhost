@@ -30,6 +30,33 @@ fn settings_get_only_what_the_script_changed() -> Test {
     Ok(())
 }
 
+/// The script saw the hook of another entry, and that has gone since with everything around
+/// it. What the script brought comes alone, and a status line comes whole.
+#[test]
+fn what_went_since_does_not_come_back() -> Test {
+    let hook = |name: &str| json!({"hooks": [{"type": "command", "command": name}]});
+    let line = |command: &str| json!({"type": "command", "command": command});
+    let seen = json!({
+        "model": "x", "statusLine": line("theirs"), "list": {"a": ["theirs"]},
+        "hooks": {"Stop": [hook("theirs")], "Start": [hook("theirs")]},
+    });
+    let made = json!({
+        "model": "x", "statusLine": line("its"), "list": {"a": []},
+        "hooks": {"Stop": [hook("theirs"), hook("its")], "Start": [hook("theirs")]},
+        "new": {"empty": {}},
+    });
+    let new = json!({
+        "mine": 1, "statusLine": line("its"), "hooks": {"Stop": [hook("its")]},
+        "new": {"empty": {}},
+    });
+    assert_eq!(
+        of_json(&seen, &made, &json!({"mine": 1}))?,
+        Some(new.clone())
+    );
+    assert_eq!(of_json(&seen, &made, &new)?, None);
+    Ok(())
+}
+
 #[test]
 fn lines_are_added_to_what_is_there_now() -> Test {
     assert_eq!(merged("a\n", "a\nb\n", "a\n")?, Some("a\nb\n".to_owned()));

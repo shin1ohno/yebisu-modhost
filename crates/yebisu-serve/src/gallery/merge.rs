@@ -130,9 +130,14 @@ fn objects(
     let mut out = now.clone();
     for (key, new) in made {
         let before = seen.get(key);
-        if before != Some(new) {
-            let now = now.get(key);
-            out.insert(key.clone(), values(before, new, now));
+        if before == Some(new) {
+            continue;
+        }
+        let now = now.get(key);
+        let value = values(before, new, now);
+        // Where nothing is, nothing comes of a change that only took something away.
+        if now.is_some() || !is_hollow(&value) || before.is_none() {
+            out.insert(key.clone(), value);
         }
     }
     for (key, before) in seen {
@@ -143,6 +148,14 @@ fn objects(
     out
 }
 
+fn is_hollow(value: &Value) -> bool {
+    match value {
+        Value::Object(all) => all.is_empty(),
+        Value::Array(all) => all.is_empty(),
+        _ => false,
+    }
+}
+
 fn values(seen: Option<&Value>, made: &Value, now: Option<&Value>) -> Value {
     match (made, now) {
         (Value::Object(made), Some(Value::Object(now))) => {
@@ -150,8 +163,23 @@ fn values(seen: Option<&Value>, made: &Value, now: Option<&Value>) -> Value {
             let seen = seen.and_then(Value::as_object).unwrap_or(&none);
             Value::Object(objects(seen, made, now))
         }
-        (Value::Array(made), Some(Value::Array(now))) => {
+        // What the script saw there is gone. Only what it brought comes: the rest can be
+        // of another entry that went. Plain values stay with the one that changed.
+        (Value::Object(made), None) => {
+            let none = Map::new();
+            let seen = seen.and_then(Value::as_object).unwrap_or(&none);
+            let is_plain = |value: &Value| !value.is_object() && !value.is_array();
+            let changed = objects(seen, made, &none);
+            let is_whole = changed.values().any(is_plain);
+            let all = made.iter().filter_map(|(key, value)| {
+                let same = (is_whole && is_plain(value)).then_some(value);
+                Some((key.clone(), changed.get(key).or(same)?.clone()))
+            });
+            Value::Object(all.collect())
+        }
+        (Value::Array(made), None | Some(Value::Array(_))) => {
             let none = Vec::new();
+            let now = now.and_then(Value::as_array).unwrap_or(&none);
             let seen = seen.and_then(Value::as_array).unwrap_or(&none);
             let is_gone = |one: &Value| seen.contains(one) && !made.contains(one);
             let kept = now.iter().filter(|one| !is_gone(one));
