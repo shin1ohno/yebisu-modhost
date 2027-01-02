@@ -5,7 +5,7 @@
 //! but for copies of what was there.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -59,7 +59,7 @@ pub(super) struct InApp {
     pub not_taken: Vec<String>,
     /// The same only by their names.
     leavings: Vec<String>,
-    /// Mods that the steps made and that are no part of the entry.
+    /// Mods that the steps made, that are no part of the entry and not there from before.
     others: BTreeSet<String>,
 }
 
@@ -117,7 +117,15 @@ impl Search<'_> {
                     below => format!("{below}/{name}"),
                 };
                 let is_known = OURS.contains(&path.as_str()) || path == "mods";
-                if is_known || comes.contains(&path) || self.is_copy(&made) {
+                if is_known || self.is_copy(&made) {
+                    continue;
+                }
+                if let Some(own) = comes.get(&path) {
+                    if !is_folder && !is_same_file(own, &made) {
+                        out.not_taken.push(format!(
+                            "{path}, because the entry brings that file as it is"
+                        ));
+                    }
                     continue;
                 }
                 if is_leaving(&name) {
@@ -274,8 +282,9 @@ impl Search<'_> {
     /// entry would run without having been approved.
     fn mods(&mut self, folder: &Path, out: &mut InApp) -> Result<()> {
         for (name, made, is_folder) in self.names(folder)? {
-            let is_known = self.look.plan.mods.contains_key(&name)
-                || self.look.plan.beside.contains_key(&name);
+            let plan = &self.look.plan;
+            let mut beside = plan.beside.keys().filter_map(|path| path.split('/').next());
+            let is_known = plan.mods.contains_key(&name) || beside.any(|top| top == name);
             if is_known || name.starts_with('.') {
                 continue;
             }
@@ -283,29 +292,39 @@ impl Search<'_> {
                 out.leavings.push(format!("mods/{name}"));
                 continue;
             }
-            if is_folder && !made.join("main.js").is_file() && !made.join("mod.json").is_file() {
+            let is_mod = ["main.js", "mod.json"]
+                .iter()
+                .any(|file| made.join(file).is_file());
+            if is_folder && !is_mod && !self.has_file(&made)? {
                 continue;
             }
-            out.others.insert(name.clone());
-            out.not_taken.push(match is_folder {
+            if !self.places.app.join("mods").join(&name).is_dir() {
+                out.others.insert(name.clone());
+            }
+            out.not_taken.push(match is_mod {
                 true => format!("mods/{name}, because that mod is no part of this entry"),
-                false => format!("mods/{name}, because no mod of this entry needs it"),
+                false => format!("mods/{name}, because it belongs to no mod of this entry"),
             });
         }
         Ok(())
     }
 
     /// The files that come from the entry's own, by their paths in Herdr's folder.
-    fn planned(&self) -> BTreeSet<String> {
+    fn planned(&self) -> BTreeMap<String, PathBuf> {
         let plan = &self.look.plan;
-        let files = |(folder, tree): (&String, &Tree)| -> Vec<String> {
+        let files = |(folder, tree): (&String, &Tree)| -> Vec<(String, PathBuf)> {
             let files = tree.files().iter();
             files
-                .map(|file| format!("{folder}/{}", file.below.display()))
+                .map(|file| {
+                    (
+                        format!("{folder}/{}", file.below.display()),
+                        file.path.clone(),
+                    )
+                })
                 .collect()
         };
-        let mut all: BTreeSet<String> = plan.assets.iter().flat_map(files).collect();
-        all.extend(plan.pictures.keys().cloned());
+        let mut all: BTreeMap<String, PathBuf> = plan.assets.iter().flat_map(files).collect();
+        all.extend(plan.pictures.clone());
         for step in &self.look.setup.steps {
             let Work::Copy {
                 from: Place::Repository(from),
@@ -320,7 +339,7 @@ impl Search<'_> {
                 let tree = Tree::list(&from, &self.look.root, &mut Room::default());
                 all.extend(files((&to.to_owned(), &tree.unwrap_or_default())));
             } else {
-                all.insert(to.to_owned());
+                all.insert(to.to_owned(), from);
             }
         }
         all

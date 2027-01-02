@@ -242,6 +242,7 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
         echo '{\"type\": \"row\", \"id\": \"more\"}' > $A/layouts/notes-more.json\n\
         edit 's/root/other/' $A/layouts/main.json\n\
         echo 'export default 2' > $A/mods/other/main.js\n\
+        mkdir $A/mods/parts; echo 1 > $A/mods/parts/a.js\n\
         cp -R mods/notes $A/mods/\n";
     let key = entry(&mut host, "notes", RUNS, &[("install.sh", script)])?;
     let mut client = host.attach()?;
@@ -262,6 +263,10 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
             .any(|note| all.iter().all(|word| note.contains(word)))
     };
     assert!(told(&notes, &["mods/other", "not taken over"]), "{notes:?}");
+    assert!(
+        told(&notes, &["mods/parts", "belongs to no mod of this entry"]),
+        "{notes:?}"
+    );
     assert!(
         told(&notes, &["layouts/main.json", "not taken over"]),
         "{notes:?}"
@@ -521,7 +526,7 @@ fn files_beside_the_mods_that_the_code_looks_for_come_too() -> Test {
         // It brings the first one too, and makes the other.
         (
             "install.sh",
-            "curl -s https://127.0.0.1:1/x\nA=~/.config/herdr-app; mkdir -p $A/bin; cp bin/* $A/bin/; echo made > $A/bin/notes-made\n",
+            "curl -s https://127.0.0.1:1/x\nA=~/.config/herdr-app; mkdir -p $A/bin; cp bin/* $A/bin/; echo made > $A/bin/notes-made; cp -R lib $A/; echo >> $A/lib/notes.sh\n",
         ),
     ];
     let key = entry(&mut host, "notes", RUNS, &more)?;
@@ -539,6 +544,12 @@ fn files_beside_the_mods_that_the_code_looks_for_come_too() -> Test {
     let notes = approve(&mut client, &key, &card)?;
     assert!(
         !notes.iter().any(|note| note.contains("was there already")),
+        "{notes:?}"
+    );
+    let kept = "not taken over: lib/notes.sh, because the entry brings that file as it is";
+    assert!(notes.iter().any(|note| note.contains(kept)), "{notes:?}");
+    assert!(
+        !notes.iter().any(|note| note.contains("over: bin")),
         "{notes:?}"
     );
     assert_eq!(read(&host.app("bin/notes-made")), "made\n");
