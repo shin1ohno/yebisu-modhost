@@ -60,15 +60,15 @@ mods ask Herdr for its folder and find this one. For the others the host sees to
   person had in a file before keeps its paths, and so does a command of theirs that a new one
   starts.
 - **What a terminal or an agent starts.** There `HERDR_APP_HOME` is the desktop's or is not
-  set, and without the desktop app no shell finds `herdr-app`. So `for-ipad` stands in
-  front of each command in an agent's settings that is about something of the entry, and a
-  program in `~/.local/bin` that has to do with Herdr is a small script that starts the
-  entry's through it. `for-ipad` sets `HERDR_APP_HOME` and puts the window's program last on
-  the `PATH`; `serve` writes it anew at every start. In texts of the home folder, a skill for
+  set, and without the desktop app no shell finds `herdr-app`. So `for-ipad` stands in front
+  of each command in an agent's settings that is about something of the entry, and a program
+  in `~/.local/bin` that has to do with Herdr is a small script that starts the entry's
+  through it. `for-ipad` sets `HERDR_APP_HOME` and puts the window's program last on the
+  `PATH`; `serve` writes it anew at every start. In texts of the home folder, a skill for
   example, and in the scripts and Node programs of a mod, `ipad/herdr-app` takes the place of
   `herdr-app` where that is started. The card has the lines as they are written, and for the
-  files of the mods how many are other ones here. It works while `serve` does not run: `herdr-app` then says
-  that there is no window.
+  files of the mods how many are other ones here. It works while `serve` does not run:
+  `herdr-app` then says that there is no window.
 - **The home folder of the steps** has the iPad's folder at the same path, and the usual path
   leads there.
 
