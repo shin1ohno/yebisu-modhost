@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yebisu_gallery::{
     read_json, remove,
-    setup::{Place, Setting, Work},
+    setup::{Place, Setting, Work, settings::Kind},
     shorten,
     tree::{Room, Tree},
     visible, write_json,
@@ -23,7 +23,8 @@ use super::{
     before::{self, Before, Files},
     difference::difference,
     entry::Look,
-    journal::{Journal, both_of, settled_text, text_there},
+    journal::{Journal, both_of, hash, settled_text, text_there},
+    layers::{Layer, What},
     made::is_same_file,
     merge::merged,
     setup::{Setups, hash_of},
@@ -109,6 +110,57 @@ impl Pending {
     }
 }
 
+/// What names a change, so that a yes counts for exactly that. A file that goes as a whole
+/// is a part of the name.
+fn id_of_copy(path: &Path, old: &str, new: &str) -> String {
+    let path = path.as_os_str().as_encoded_bytes();
+    hash_of(&[b"copy", path, old.as_bytes(), new.as_bytes()])
+}
+
+/// The value is the one that is written here, with the names of this host.
+fn id_of_setting(path: &Path, kind: Kind, value: &Value) -> String {
+    let kind = serde_json::to_string(&kind).unwrap_or_default();
+    let path = path.as_os_str().as_encoded_bytes();
+    hash_of(&[
+        b"setting",
+        path,
+        kind.as_bytes(),
+        value.to_string().as_bytes(),
+    ])
+}
+
+/// What a script made of its copy, and what the file would be.
+fn id_of_script(path: &Path, [seen, made]: [&str; 2], old: &str) -> (Option<String>, String) {
+    let id = |more: &str| {
+        let path = path.as_os_str().as_encoded_bytes();
+        let texts = [seen, made, more].map(str::as_bytes);
+        hash_of(&[b"left", path, texts[0], texts[1], texts[2]])
+    };
+    match merged(seen, made, old) {
+        Ok(new) => (new, id("")),
+        Err(new) => (Some(new), id(old)),
+    }
+}
+
+/// The name of a change that an entry has in place, where somebody was asked for it.
+fn id_in_place(layer: &Layer) -> Option<String> {
+    let before = || fs::read_to_string(layer.before.as_ref()?).ok();
+    match &layer.what {
+        What::Setting { kind, value, .. } => Some(id_of_setting(&layer.path, *kind, value)),
+        What::Script { seen, made } => {
+            let texts = [seen, made].map(|path| fs::read_to_string(path).unwrap_or_default());
+            let texts = texts.each_ref().map(String::as_str);
+            Some(id_of_script(&layer.path, texts, &before()?).1)
+        }
+        What::Whole => {
+            let now = text_there(&layer.real()).ok()??;
+            let before = before()?;
+            let is_there = hash(now.as_bytes()) == layer.hash;
+            is_there.then(|| id_of_copy(&layer.path, &before, &now))
+        }
+    }
+}
+
 /// The change of one file by another, if that can be shown.
 pub(super) fn replaced(
     person: &Without,
@@ -126,6 +178,16 @@ pub(super) fn replaced(
 }
 
 impl Setups {
+    /// The changes that the entry has in place. The person said yes to them, whatever lies
+    /// below them by now: another entry that comes or goes changes that, and no question
+    /// more is needed for what is there already.
+    pub fn standing(&self, key: &str) -> BTreeSet<String> {
+        let Ok(journal) = Journal::open(&self.folder(key)) else {
+            return BTreeSet::new();
+        };
+        journal.files().filter_map(id_in_place).collect()
+    }
+
     /// The changes to files that the person has, as an installation would make them now.
     /// Those of the version that is installed are there too, by the same names.
     pub fn pending(&self, key: &str, look: &Look) -> Result<Vec<Pending>> {
@@ -177,15 +239,10 @@ impl Setups {
             .text(&own)
             .map_err(|why| format!("{} {why}", own.display()))?
             .ok_or_else(|| format!("{} is not there", own.display()))?;
-        let id = |more: &str| {
-            let parts = ["left", path, &seen, &made, more];
-            hash_of(&parts.map(str::as_bytes))
-        };
-        let (new, id) = match merged(&seen, &made, &old) {
-            Ok(None) => return Ok(None),
-            Ok(Some(new)) => (new, id("")),
-            // All of it goes, so what goes is part of the approval.
-            Err(new) => (new, id(&old)),
+        // If all of it goes, what goes is part of the approval.
+        let (new, id) = id_of_script(&own, [&seen, &made], &old);
+        let Some(new) = new else {
+            return Ok(None);
         };
         if difference(&old, &new).len() > MOST_SHOWN {
             return Err("the difference is too long to be shown".to_owned());
@@ -210,9 +267,7 @@ impl Setups {
                     Ok(None) => return Offer::Comes,
                     Err(why) => return Offer::Stays(why),
                 };
-                // All of it goes, so what goes is part of the approval.
-                let name = path.as_os_str().as_encoded_bytes();
-                let id = hash_of(&[b"copy", name, old.as_bytes(), new.as_bytes()]);
+                let id = id_of_copy(&path, &old, &new);
                 (Some(path), id, difference(&old, &new))
             }
             Work::Setting(setting) => {
@@ -233,9 +288,7 @@ impl Setups {
                     let name = both.display();
                     shown += &format!("\n {name} is new:\n{}", difference("", script));
                 }
-                // As it is written here, with the names of this host.
-                let id = serde_json::to_string(setting).unwrap_or_default();
-                let id = hash_of(&[id.as_bytes(), value.to_string().as_bytes()]);
+                let id = id_of_setting(&path, setting.kind, &value);
                 (old.is_some().then_some(path), id, shown)
             }
         };

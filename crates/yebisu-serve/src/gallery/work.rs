@@ -135,6 +135,8 @@ impl Gallery {
                 && installed
                     .is_some_and(|one| !one.stopped && decided.approved.get(key) == Some(&one.hash))
         };
+        let keys: Vec<String> = decided.installed.keys().cloned().collect();
+        self.remember(&keys)?;
         for key in self.home.records()?.keys() {
             if !may_run(key) {
                 self.log.say(format!("took out what may not run: {key}"));
@@ -146,7 +148,6 @@ impl Gallery {
             }
         }
         let records = self.home.records()?;
-        let keys: Vec<String> = decided.installed.keys().cloned().collect();
         for note in self
             .setups
             .undo_others(&|key| records.contains_key(key), &keys)?
@@ -314,13 +315,40 @@ impl Gallery {
         })
     }
 
+    /// The changes to files of the person that they said yes to.
+    pub(super) fn allowed(&self, key: &str, decided: &Decided) -> BTreeSet<String> {
+        let mut allowed = decided.changes.get(key).cloned().unwrap_or_default();
+        allowed.append(&mut self.setups.standing(key));
+        allowed
+    }
+
+    /// Writes down what these entries have in place as allowed. It is for before that is
+    /// taken back, so that it comes back without a question.
+    pub(super) fn remember(&self, keys: &[String]) -> Result<()> {
+        let decided = self.state.read()?;
+        let mut more = Vec::new();
+        for key in keys
+            .iter()
+            .filter(|key| decided.installed.contains_key(*key))
+        {
+            let allowed = self.allowed(key, &decided);
+            if decided.changes.get(key).map_or(0, BTreeSet::len) < allowed.len() {
+                more.push((key.clone(), allowed));
+            }
+        }
+        if !more.is_empty() {
+            self.state.change(|decided| decided.changes.extend(more))?;
+        }
+        Ok(())
+    }
+
     /// What the person is asked for: the content, and each change to a file of theirs
     /// that they did not allow yet, as it was shown.
     pub(super) fn asked(&self, look: &Look, decided: &Decided) -> Result<words::Asked> {
         let key = &look.entry.key;
         let pending = self.setups.pending(key, look)?;
-        let allowed = decided.changes.get(key);
-        let is_new = |id: &String| !allowed.is_some_and(|allowed| allowed.contains(id));
+        let allowed = self.allowed(key, decided);
+        let is_new = |id: &String| !allowed.contains(id);
         let new: Vec<_> = pending.iter().filter(|one| is_new(&one.id)).collect();
         let changes: BTreeSet<String> = new.iter().map(|one| one.id.clone()).collect();
         let is_approved = decided.approved.get(key) == Some(&look.hash);
@@ -486,6 +514,7 @@ impl Gallery {
             let _ = self.show_shipped();
         }
         let take = || -> Result<Vec<String>> {
+            self.remember(keys)?;
             let mut notes = Vec::new();
             for key in keys {
                 self.home.remove(key)?;

@@ -137,11 +137,10 @@ impl Gallery {
             format!("What its steps make may be missing. {error}")
         }));
         // A file that changed meanwhile has its own note.
-        let allowed = decided.changes.get(key);
-        let asks = |id: &String| !allowed.is_some_and(|allowed| allowed.contains(id));
+        let allowed = self.allowed(key, &decided);
         let pending = self.setups.pending(key, &look).unwrap_or_default();
         let mut scripts = pending.iter().filter(|one| one.is_of_script());
-        if is_loaded && scripts.any(|one| asks(&one.id)) {
+        if is_loaded && scripts.any(|one| !allowed.contains(&one.id)) {
             let more = "A script of it wants to change files of yours. Nothing was changed; \
                         its details show the difference, and installing it again asks for it.";
             notes.push(more.to_owned());
@@ -312,11 +311,11 @@ impl Gallery {
     ) -> Result<Option<(Decided, Vec<String>)>> {
         let key = &look.entry.key;
         let put = || -> Result<Option<(Decided, Vec<String>)>> {
+            self.remember(std::slice::from_ref(key))?;
             if self.home.put(ready)?.is_none() {
                 return Ok(None);
             }
-            let decided = self.state.read()?;
-            let mut allowed = decided.changes.get(key).cloned().unwrap_or_default();
+            let mut allowed = self.allowed(key, &self.state.read()?);
             allowed.extend(changes.iter().cloned());
             let notes = self.setups.exchange(key, look, &allowed)?;
             let decided = self.state.change(decide)?;

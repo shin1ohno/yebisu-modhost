@@ -122,9 +122,11 @@ fn what_would_be_written_over_is_asked_for() -> Test {
         assert_eq!(shown.state, GalleryStepState::Asks, "{shown:?}");
         assert!(shown.difference.contains(&format!("-{}", theirs.trim())));
         // The rest is there, so nothing of it changes and none of it is asked for.
-        let skill = step(&card.facts, SKILL)?;
-        assert_eq!(skill.state, GalleryStepState::Done, "{skill:?}");
-        assert_eq!(skill.difference, "");
+        for file in [SKILL, SETTINGS] {
+            let step = step(&card.facts, file)?;
+            assert_eq!(step.state, GalleryStepState::Done, "{step:?}");
+            assert_eq!(step.difference, "");
+        }
         let told = approve(&mut client, &key, &card)?;
         assert_eq!(read(&deploy), "echo first\n");
         let is_false = |note: &String| note.contains("deploy was changed since and stays");
@@ -161,6 +163,57 @@ fn what_is_gone_waits_and_comes_back_without_a_question() -> Test {
     let facts = details(&mut client, &key)?;
     let is_done = |step: &GalleryStep| step.state == GalleryStepState::Done;
     assert!(facts.steps.iter().all(is_done), "{:?}", facts.steps);
+    Ok(())
+}
+
+/// Another entry that comes or goes changes what lies below the files of this one. What is
+/// there already is not asked for again, and comes back after a stop.
+#[test]
+fn what_is_in_place_is_not_asked_for_again() -> Test {
+    let mut host = Host::new()?;
+    let home = host.path("home");
+    let (deploy, settings) = (
+        home.join(".local/bin/deploy"),
+        home.join(".claude/settings.json"),
+    );
+    put(&home.join(".claude/CLAUDE.md"), "mine\n")?;
+    // Started together, the first one comes last.
+    let late = publish(&mut host, "z-first", "first")?;
+    let early = publish(&mut host, "a-second", "second")?;
+    let third = publish(&mut host, "m-third", "third")?;
+    let mut client = host.attach()?;
+    for key in [&late, &early, &third] {
+        bring(&mut client, key)?;
+    }
+    let hooks = |words: &[&str]| -> bool {
+        let text = read(&settings);
+        let all = ["first", "second", "third"];
+        all.iter()
+            .all(|word| text.contains(&format!("echo {word}-hook")) == words.contains(word))
+    };
+    assert!(hooks(&["first", "second", "third"]));
+    // What was below the program of the third one goes.
+    remove(&mut client, &early)?;
+    let mut client = host.attach()?;
+    assert_eq!(read(&deploy), "echo third\n");
+    for (key, file) in [(&third, DEPLOY), (&third, SETTINGS), (&late, SETTINGS)] {
+        let facts = details(&mut client, key)?;
+        let step = step(&facts, file)?;
+        assert_eq!(step.state, GalleryStepState::Done, "{step:?}");
+    }
+    let asks = |facts: &GalleryFacts| {
+        let steps = facts.steps.iter();
+        let steps = steps.filter(|step| step.state == GalleryStepState::Asks);
+        steps.map(|step| step.file.clone()).collect::<Vec<_>>()
+    };
+    let facts = details(&mut client, &third)?;
+    assert_eq!(asks(&facts), ["~/.claude/CLAUDE.md"]);
+
+    client.gallery(GalleryAsk::Stop { key: None })?;
+    assert!(!settings.exists() && !deploy.exists());
+    let mut client = host.attach()?;
+    let (_, said) = client.gallery(GalleryAsk::Start { key: None })?;
+    assert!(hooks(&["first", "third"]), "{said:?}: {}", read(&settings));
     Ok(())
 }
 

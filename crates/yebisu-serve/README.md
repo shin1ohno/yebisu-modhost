@@ -139,7 +139,9 @@ stand.
   (`gallery/without.rs`). What is another one than the old version has there is shown as such
   (`gallery/before.rs`), whatever brought the old one: a file, a folder, a script or a setting.
 - A step is done if `placed.json` says so for this content and it lies there now. If the
-  content is approved and a change of it to a file of the person is not, it asks.
+  content is approved and a change of it to a file of the person is not, it asks. What the
+  entry has in place counts as allowed and is written down as that before it is taken back,
+  because other entries change what lies below it.
 - The card has the names that the mods get here, so a hook stands there as it is written. An
   entry keeps its names over updates and while it is stopped.
 
