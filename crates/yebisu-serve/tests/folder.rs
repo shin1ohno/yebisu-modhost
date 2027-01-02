@@ -231,15 +231,16 @@ fn what_steps_write_into_herdrs_folder_comes_and_goes_with_the_entry() -> Test {
     let script = "set -e\n\
         # curl -O https://example.net/x\n\
         A=~/.config/herdr-app\n\
+        edit() { sed \"$1\" \"$2\" > \"$2.new\"; mv \"$2.new\" \"$2\"; }\n\
         cp $A/programs.json $A/programs.json.bak; mkdir -p ~/.claude; echo {} > ~/.claude/settings.json.before-notes\n\
-        sed -i 's/\"programs\": {/\"programs\": {\"notes\": {\"run\": [\"notes\"]}, /' $A/programs.json\n\
+        edit 's/\"programs\": {/\"programs\": {\"notes\": {\"run\": [\"notes\"]}, /' $A/programs.json\n\
         mkdir -p $A/data/notes/cache $A/tools/notes/lib $A/backgrounds $A/mods/other $A/layouts $A/backups\n\
         echo '{\"where\": \"~/.config/herdr-app/data/notes\"}' > $A/data/notes/config.json\n\
         echo lib > $A/tools/notes/lib/a; echo pic > $A/backgrounds/notes.txt; echo old > $A/backups/a\n\
         mkdir $A/icons; echo pic > $A/icons/lock.svg; echo x > $A/icons/fetch.tmp\n\
         echo '{\"type\": \"block\", \"id\": \"a\", \"content\": {\"mod\": \"other\"}}' > $A/layouts/notes-other.json\n\
         echo '{\"type\": \"row\", \"id\": \"more\"}' > $A/layouts/notes-more.json\n\
-        sed -i 's/root/other/' $A/layouts/main.json\n\
+        edit 's/root/other/' $A/layouts/main.json\n\
         echo 'export default 2' > $A/mods/other/main.js\n\
         cp -R mods/notes $A/mods/\n";
     let key = entry(&mut host, "notes", RUNS, &[("install.sh", script)])?;
@@ -370,7 +371,8 @@ fn a_key_that_only_a_script_has_is_asked_for() -> Test {
     let mut host = Host::new()?;
     let script = "mkdir -p ~/.claude/notes\n\
         K=~/.config/herdr-app/keys.json\n\
-        sed -i 's/\"global\": {/\"global\": {\"alt-n\": \"mod.open:notes\", \"alt-m\": \"notes.more\", /' $K\n";
+        edit() { sed \"$1\" \"$2\" > \"$2.new\"; mv \"$2.new\" \"$2\"; }\n\
+        edit 's/\"global\": {/\"global\": {\"alt-n\": \"mod.open:notes\", \"alt-m\": \"notes.more\", /' $K\n";
     let keys = "{\"global\": {\"alt-n\": \"mod.open:notes\"}}";
     let more = [("install.sh", script), ("keys.json", keys)];
     let key = entry(&mut host, "notes", RUNS, &more)?;
