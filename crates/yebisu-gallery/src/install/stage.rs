@@ -11,7 +11,9 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Docking, Home, Record, Records, job::Job, keys::Bindings, rename::Renames};
+use super::{
+    Docking, Home, Known, Names, Record, Records, job::Job, keys::Bindings, rename::Renames,
+};
 use crate::{
     Error, Result,
     disk::{self, files_in},
@@ -90,6 +92,13 @@ pub struct Staged {
     keys: Option<Value>,
 }
 
+impl Staged {
+    /// What will be written down of it.
+    pub fn record(&self) -> &Record {
+        &self.record
+    }
+}
+
 impl Drop for Staged {
     fn drop(&mut self) {
         // `repair` tries it again.
@@ -103,22 +112,32 @@ impl Home {
         self.0.join(".gallery-stage")
     }
 
+    /// The names that the mods of an entry would get now. An error where it cannot come
+    /// in, because something else has its place. Writes nothing.
+    pub fn names(&self, plan: &Plan, shipped: &Shipped, known: Known<'_>) -> Result<Names> {
+        few_enough(plan)?;
+        let view = View::new(self, &Seen::of(self)?, &plan.id);
+        let job = Job::new(&view, plan, shipped, known)?;
+        let all = plan.mods.keys();
+        let all =
+            all.filter_map(|name| Some((name.clone(), job.record.mods.get(name)?.to.clone())));
+        Ok(all.collect())
+    }
+
     /// Takes as long as the entry is large. Only one at a time.
     pub fn stage(
         &self,
         plan: &Plan,
         shipped: &Shipped,
         docking: Docking,
-        made: &Made,
+        known: Known<'_>,
     ) -> Result<Staged> {
-        if plan.mods.len() > place::MOST_MODS {
-            return Err(Error::TooMany(plan.mods.len()));
-        }
+        few_enough(plan)?;
         let seen = Seen::of(self)?;
         let stage = self.stage_folder();
         disk::remove(&stage)?;
         let view = View::new(self, &seen, &plan.id);
-        let job = Job::new(&view, plan, shipped, made)?;
+        let job = Job::new(&view, plan, shipped, known)?;
         let mut staged = Staged {
             home: self.clone(),
             id: plan.id.clone(),
@@ -156,7 +175,8 @@ impl Home {
             if info.rewritten {
                 rename_in(&to, &renames)?;
             }
-            for (file, from) in made.get(name).into_iter().flatten() {
+            let made = known.made.and_then(|made| made.get(name));
+            for (file, from) in made.into_iter().flatten() {
                 put_made(from, &to.join(file))?;
             }
             let is_helper = folder.needed.is_some();
@@ -177,7 +197,8 @@ impl Home {
     }
 
     /// Puts it in the place of what the same entry had before. Nothing if the home
-    /// changed since it was made ready: then it has to be made ready again.
+    /// changed since it was made ready: then it has to be made ready again. It counts as
+    /// cut short until [`finish`](Self::finish).
     pub fn put(&self, staged: &Staged) -> Result<Option<Record>> {
         if Seen::of(self)? != staged.seen {
             return Ok(None);
@@ -195,9 +216,11 @@ impl Home {
             fs::create_dir_all(self.0.join(folder))?;
         }
         let mut records = self.records()?;
-        let mut record = staged.record.clone();
-        record.pending = true;
-        records.insert(staged.id.clone(), record);
+        let pending = Record {
+            pending: true,
+            ..staged.record.clone()
+        };
+        records.insert(staged.id.clone(), pending);
         self.keep(&records)?;
         for (from, to) in &staged.moves {
             if let Some(folder) = to.parent() {
@@ -208,20 +231,26 @@ impl Home {
         if let Some(keys) = &staged.keys {
             disk::write_json(&self.keys_file(), keys)?;
         }
-        records.insert(staged.id.clone(), staged.record.clone());
-        self.keep(&records)?;
         Ok(staged.record.clone())
     }
 
     /// Installs a plan in the place of what the same entry had before.
     pub fn install(&self, plan: &Plan, shipped: &Shipped, docking: Docking) -> Result<Record> {
         for _ in 0..MOST_TRIES {
-            let staged = self.stage(plan, shipped, docking, &Made::new())?;
+            let staged = self.stage(plan, shipped, docking, Known::default())?;
             if let Some(record) = self.put(&staged)? {
+                self.finish(&plan.id)?;
                 return Ok(record);
             }
         }
         Err(Error::Restless)
+    }
+}
+
+fn few_enough(plan: &Plan) -> Result<()> {
+    match plan.mods.len() {
+        count if count > place::MOST_MODS => Err(Error::TooMany(count)),
+        _ => Ok(()),
     }
 }
 

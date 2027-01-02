@@ -114,6 +114,16 @@ impl Host {
         self.path("home/.local/state/yebisu-modhost").join(name)
     }
 
+    /// The folders of all versions of entries that were built here.
+    pub fn versions(&self) -> Vec<PathBuf> {
+        let folders = |path: PathBuf| {
+            let all = fs::read_dir(path).into_iter().flatten().flatten();
+            all.map(|one| one.path()).filter(|path| path.is_dir())
+        };
+        let all = folders(self.state("setups")).flat_map(folders);
+        all.filter(|path| path.join("home").is_dir()).collect()
+    }
+
     /// Adds an entry, or a new commit to it, and returns its key.
     pub fn publish(
         &mut self,

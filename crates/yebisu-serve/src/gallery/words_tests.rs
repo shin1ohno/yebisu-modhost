@@ -30,7 +30,7 @@ fn look() -> Look {
         others: BTreeMap::new(),
         root: PathBuf::new(),
         setup: Default::default(),
-        steps: String::new(),
+        names: BTreeMap::new(),
     }
 }
 

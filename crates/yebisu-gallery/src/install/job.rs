@@ -11,9 +11,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    InstalledMod, Opener, Record, SHIPPED_LAYOUTS, free_name, keys,
+    InstalledMod, Known, Opener, Record, SHIPPED_LAYOUTS, free_name, keys,
     rename::{self, Renames},
-    stage::{Made, View, naming_text},
+    stage::{View, naming_text},
 };
 use crate::{
     Error, Result, disk,
@@ -56,7 +56,12 @@ pub struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    pub fn new(view: &'a View<'a>, plan: &Plan, shipped: &Shipped, made: &Made) -> Result<Self> {
+    pub fn new(
+        view: &'a View<'a>,
+        plan: &Plan,
+        shipped: &Shipped,
+        known: Known<'_>,
+    ) -> Result<Self> {
         let mut job = Self {
             view,
             record: Record {
@@ -71,7 +76,7 @@ impl<'a> Job<'a> {
             keys: None,
         };
         let owner = slug(&plan.owner, 20);
-        job.name_mods(plan, shipped, &owner, made)?;
+        job.name_mods(plan, shipped, &owner, known)?;
         let themes = job.add_themes(plan, &owner)?;
         job.add_assets(plan)?;
         let layouts = job.add_layouts(plan, shipped, &themes, &owner)?;
@@ -84,7 +89,7 @@ impl<'a> Job<'a> {
         plan: &Plan,
         shipped: &Shipped,
         owner: &str,
-        made: &Made,
+        known: Known<'_>,
     ) -> Result<()> {
         let records = &self.view.records;
         let mut taken: BTreeSet<String> = self.view.names("mods").into_iter().collect();
@@ -95,24 +100,25 @@ impl<'a> Job<'a> {
                 .any(|other| other.hash == folder.hash)
         };
         for (name, folder) in &plan.mods {
-            let to = if folder.is_fixed {
-                name.clone()
-            } else {
-                slug(name, 40)
-            };
             // What a step made for it is no other entry's.
-            let is_own = made.contains_key(name);
-            let shared = !is_own && has_same(&to, folder);
-            let to = if shared {
-                to
-            } else if folder.is_fixed {
+            let is_own = known.made.is_some_and(|made| made.contains_key(name));
+            let had = known.names.and_then(|names| names.get(name));
+            let had = had.filter(|had| !folder.is_fixed && !taken.contains(*had));
+            let (to, shared) = if folder.is_fixed {
                 // Others import from it by this name.
-                if taken.contains(&to) {
-                    return Err(Error::Taken(format!("mods/{to}")));
+                let shared = !is_own && has_same(name, folder);
+                if !shared && taken.contains(name) {
+                    return Err(Error::Taken(format!("mods/{name}")));
                 }
-                to
+                (name.clone(), shared)
+            } else if let Some(had) = had {
+                (had.clone(), false)
             } else {
-                free_name(to, owner, &taken)
+                let to = slug(name, 40);
+                match known.made.is_none() && has_same(&to, folder) {
+                    true => (to, true),
+                    false => (free_name(to, owner, &taken), false),
+                }
             };
             taken.insert(to.clone());
             self.mods.insert(name.clone(), to.clone());

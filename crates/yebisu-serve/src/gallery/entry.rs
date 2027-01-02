@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use yebisu_gallery::{
     content::content_hash,
     index::{Cache, Curl, Fetch, Listed, Listing, Local, OFFICIAL},
+    install::Names,
     licence::licence,
     packages::for_host,
     place::{Entry, Index, Plan, Planner, Shipped, text::within},
@@ -58,8 +59,16 @@ pub struct Look {
     pub root: PathBuf,
     /// What it needs beside its files.
     pub setup: Setup,
-    /// Of the steps, and of everything that they run or copy.
-    pub steps: String,
+    /// The names that its mods get in the app, where they are others than in the entry.
+    /// They depend on what else is there, so they are worked out after it was read.
+    pub names: Names,
+}
+
+impl Look {
+    /// What a mod of it is called in the app.
+    pub fn name_here<'a>(&'a self, name: &'a str) -> &'a str {
+        self.names.get(name).map_or(name, String::as_str)
+    }
 }
 
 /// What it tells beside the plan.
@@ -244,7 +253,7 @@ impl Reader {
             others,
             root,
             setup,
-            steps,
+            names: Names::new(),
         })
     }
 

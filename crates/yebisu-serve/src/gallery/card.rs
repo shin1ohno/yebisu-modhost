@@ -13,15 +13,18 @@ use serde_json::Value;
 use yebisu_gallery::{
     read_json, remove,
     setup::{Place, Setting, Work},
-    shorten, visible, write_json,
+    shorten,
+    tree::{Room, Tree},
+    visible, write_json,
 };
 use yebisu_scene_wire::{GalleryStep, GalleryStepState};
 
 use super::{
-    before::{self, Before},
+    before::{self, Before, Files},
     difference::difference,
     entry::Look,
     journal::{Journal, both_of, settled_text, text_there},
+    made::is_same_file,
     merge::merged,
     setup::{Setups, hash_of},
     without::Without,
@@ -30,7 +33,7 @@ use crate::Result;
 
 /// The longest difference on a card. What is not shown whole is not done.
 const MOST_SHOWN: usize = 16_000;
-const PLACED: &str = "placed.json";
+pub(super) const PLACED: &str = "placed.json";
 
 /// A change to a file of the person that waits for a yes.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,7 +75,7 @@ pub(super) struct Placed {
 
 impl Placed {
     /// One that cannot be read says nothing.
-    fn read(folder: &Path) -> Self {
+    pub fn read(folder: &Path) -> Self {
         read_json(&folder.join(PLACED)).unwrap_or_default()
     }
 
@@ -85,16 +88,25 @@ impl Placed {
     }
 }
 
-/// The hash that an approval of this content names, with the changes it shows.
-pub fn hash_with(content: &str, changes: &[&Pending]) -> String {
-    if changes.is_empty() {
-        return content.to_owned();
+/// The hash that an approval of this content names, with the changes that it shows and the
+/// names that its mods get, because both stand on the card and depend on this host.
+pub fn hash_with(look: &Look, changes: &[&Pending]) -> String {
+    let names = look.names.iter().filter(|(name, here)| name != here);
+    let names = names.flat_map(|(name, here)| [name.as_bytes(), here.as_bytes()]);
+    let changes = changes.iter();
+    let changes = changes.flat_map(|one| [one.id.as_bytes(), one.difference.as_bytes()]);
+    let more: Vec<&[u8]> = names.chain(changes).collect();
+    if more.is_empty() {
+        return look.hash.clone();
     }
-    let all = changes
-        .iter()
-        .flat_map(|one| [one.id.as_bytes(), one.difference.as_bytes()]);
-    let all: Vec<&[u8]> = [content.as_bytes()].into_iter().chain(all).collect();
+    let all: Vec<&[u8]> = [look.hash.as_bytes()].into_iter().chain(more).collect();
     hash_of(&all)
+}
+
+impl Pending {
+    pub fn is_of_script(&self) -> bool {
+        self.step.is_none()
+    }
 }
 
 /// The change of one file by another, if that can be shown.
@@ -132,12 +144,9 @@ impl Setups {
                 difference,
             });
         }
-        let done = self.done(key);
-        if done.steps != look.steps {
-            return Ok(out);
-        }
+        let (done, built) = (self.done(key, look), self.built(key, look));
         for left in done.left.iter().filter(|left| left.is_change) {
-            if let Ok(Some(change)) = self.changed(&person, &folder, &left.path) {
+            if let Ok(Some(change)) = self.changed(&person, &built, &left.path) {
                 out.push(Pending {
                     id: change.id,
                     step: None,
@@ -150,7 +159,7 @@ impl Setups {
     }
 
     /// What a script's change of its copy means for the person's file. Nothing if that
-    /// has it already; why, if it cannot be shown.
+    /// has it already; why, if it cannot be shown. `folder` is that of the version.
     pub(super) fn changed(
         &self,
         person: &Without,
@@ -192,6 +201,7 @@ impl Setups {
                 let Some((from, path)) = self.source(look, from).zip(self.target(to)) else {
                     return Offer::Comes;
                 };
+                let from = from.path;
                 if from.is_dir() {
                     return Offer::Comes;
                 }
@@ -207,7 +217,7 @@ impl Setups {
             }
             Work::Setting(setting) => {
                 let path = self.places.home.join(setting.agent.file());
-                let value = self.filled(setting, &str::to_owned);
+                let value = self.filled(setting, look);
                 let both = both_of(folder);
                 let old = person.text(&path).map_err(Into::into);
                 let settled = old.and_then(|old| settled_text(old, setting.kind, &value, &both));
@@ -223,9 +233,10 @@ impl Setups {
                     let name = both.display();
                     shown += &format!("\n {name} is new:\n{}", difference("", script));
                 }
+                // As it is written here, with the names of this host.
                 let id = serde_json::to_string(setting).unwrap_or_default();
-                let change = old.is_some().then_some(path);
-                (change, hash_of(&[id.as_bytes()]), shown)
+                let id = hash_of(&[id.as_bytes(), value.to_string().as_bytes()]);
+                (old.is_some().then_some(path), id, shown)
             }
         };
         match change {
@@ -237,30 +248,65 @@ impl Setups {
         }
     }
 
-    /// What the version that is installed has where this step puts something.
-    fn before(&self, own: &Journal, look: &Look, at: usize) -> Before {
-        match look.setup.steps.get(at).map(|step| &step.work) {
-            Some(Work::Copy { from, to }) => {
-                let Some((from, path)) = self.source(look, from).zip(self.target(to)) else {
+    /// The files that a step puts somewhere, by their path below that. One without a path
+    /// is that place itself. An error if nobody can list them.
+    fn files_of(&self, look: &Look, work: &Work) -> Result<Files> {
+        let Work::Copy { from, .. } = work else {
+            return Ok(Files::new());
+        };
+        let Some(from) = self.source(look, from) else {
+            return Ok(Files::new());
+        };
+        if !from.path.is_dir() {
+            return Ok([(String::new(), from.path)].into());
+        }
+        let tree = Tree::list(&from.path, from.root, &mut Room::default())?;
+        let files = tree.files().iter();
+        let files = files.map(|file| {
+            let name = file.below.to_string_lossy().into_owned();
+            (name, file.path.clone())
+        });
+        Ok(files.collect())
+    }
+
+    /// The places of all files that its steps put somewhere.
+    fn all_places(&self, look: &Look) -> BTreeSet<PathBuf> {
+        let mut out = BTreeSet::new();
+        for step in &look.setup.steps {
+            let Work::Copy { to, .. } = &step.work else {
+                continue;
+            };
+            let files = self.files_of(look, &step.work).unwrap_or_default();
+            if let Some(to) = self.target(to) {
+                out.extend(files.keys().map(|name| to.join(name)));
+            }
+        }
+        out
+    }
+
+    /// What the version that is installed has where this step puts something. `comes` are
+    /// all places of the new one.
+    fn before(&self, own: &Journal, look: &Look, at: usize, comes: &BTreeSet<PathBuf>) -> Before {
+        let steps = &look.setup.steps;
+        match steps.get(at).map(|step| &step.work) {
+            Some(work @ Work::Copy { to, .. }) => {
+                let target = self.target(to);
+                let Some((to, new)) = target.zip(self.files_of(look, work).ok()) else {
                     return Before::Nothing;
                 };
-                match (from.is_dir(), own_copy(own, to)) {
-                    (true, Some(old)) => before::folder(own, &old, &from),
-                    (true, None) => Before::Nothing,
-                    _ => before::file(own, &from, &path),
-                }
+                before::files(own, &to, &new, comes)
             }
             Some(Work::Setting(setting)) => {
                 let mut all = Vec::new();
                 let mut place = 0;
-                for (other, step) in look.setup.steps.iter().enumerate() {
+                for (other, step) in steps.iter().enumerate() {
                     if let Work::Setting(one) = &step.work
                         && (one.agent, one.kind) == (setting.agent, setting.kind)
                     {
                         if other == at {
                             place = all.len();
                         }
-                        all.push(self.filled(one, &str::to_owned));
+                        all.push(self.filled(one, look));
                     }
                 }
                 let path = self.places.home.join(setting.agent.file());
@@ -271,31 +317,77 @@ impl Setups {
     }
 
     /// The setting as it stands in the file.
-    fn value(&self, setting: &Setting) -> String {
-        let value: Value = self.filled(setting, &str::to_owned);
+    fn value(&self, setting: &Setting, look: &Look) -> String {
+        let value: Value = self.filled(setting, look);
         serde_json::to_string_pretty(&value).unwrap_or_default()
     }
 
-    /// The steps for the person, with their state. `new` are the changes that they did
-    /// not allow yet.
+    /// Whether what a step puts somewhere is there now. Where something of the person's
+    /// was in the way of a file of a folder, that stays, so nothing more can be done.
+    fn is_there(&self, own: &Journal, built: &Path, look: &Look, work: &Work) -> bool {
+        match work {
+            Work::Run { .. } => false,
+            Work::Copy { from, to } => {
+                let Some((from, path)) = self.source(look, from).zip(self.target(to)) else {
+                    return true;
+                };
+                if !from.path.is_dir() {
+                    return is_same_file(&from.path, &path);
+                }
+                let copy = own_copy(built, to).unwrap_or_default();
+                let mut links = own
+                    .all_links()
+                    .filter(|(_, leads)| leads.starts_with(&copy));
+                links.all(|(at, _)| at.symlink_metadata().is_ok())
+            }
+            Work::Setting(setting) => {
+                let path = self.places.home.join(setting.agent.file());
+                let value = self.filled(setting, look);
+                text_there(&path).is_ok_and(|now| {
+                    let settled = settled_text(now, setting.kind, &value, &own.both());
+                    matches!(settled, Ok(None))
+                })
+            }
+        }
+    }
+
+    /// The steps for the person, with their state: what lies there now, and what is
+    /// allowed now. `new` are the changes that they did not allow yet, and `is_approved`
+    /// says whether they allowed this content.
     pub fn shown(
         &self,
         key: &str,
         look: &Look,
         pending: &[Pending],
         new: &BTreeSet<String>,
+        is_approved: bool,
     ) -> Vec<GalleryStep> {
-        let done = self.done(key);
-        let is_done = done.steps == look.steps && !look.setup.steps.is_empty();
-        let folder = self.folder(key);
+        let (folder, built) = (self.folder(key), self.built(key, look));
+        let done = self.done(key, look);
         let person = Without::new(&folder);
         let own = Journal::open(&folder).ok();
         let placed = Placed::read(&folder);
         let is_same = placed.content == look.hash;
+        // Only an update is compared with what is there.
+        let own_before = own.as_ref().filter(|own| !is_same && !own.is_empty());
+        let comes = own_before.map(|_| self.all_places(look));
+        let comes = comes.unwrap_or_default();
+        // Of a content that nobody approved yet everything waits, and no change more than
+        // the rest.
+        let waiting = |one: &Pending| match is_approved && new.contains(&one.id) {
+            true => GalleryStepState::Asks,
+            false => GalleryStepState::Waiting,
+        };
         let steps = look.setup.steps.iter().enumerate().map(|(at, step)| {
-            let outcome = done.outcomes.get(at).filter(|_| is_done);
-            let is_in = is_same && placed.steps.contains(&at);
+            let outcome = done.outcomes.get(at);
             let waits = pending.iter().find(|one| one.step == Some(at));
+            let asks = waits.is_some_and(|one| new.contains(&one.id));
+            let is_done = is_same
+                && !asks
+                && placed.steps.contains(&at)
+                && own
+                    .as_ref()
+                    .is_some_and(|own| self.is_there(own, &built, look, &step.work));
             let mut shown = GalleryStep {
                 title: shorten(&step.title, 300),
                 why: shorten(&step.why, 400),
@@ -310,7 +402,7 @@ impl Setups {
                 Work::Copy { from, to } => {
                     shown.file = visible(&to.shown());
                     let both = self.source(look, from).zip(self.target(to));
-                    if both.is_some_and(|(from, to)| !is_in && has_names_of(&person, &to, &from)) {
+                    if both.is_some_and(|(from, to)| has_names_of(&person, &to, &from.path)) {
                         let words = "What is there by the same names stays as it is.";
                         shown.why = format!("{words} {}", shown.why);
                     }
@@ -318,36 +410,41 @@ impl Setups {
                 Work::Setting(setting) => {
                     shown.file = format!("~/{}", setting.agent.file());
                     if waits.is_none() {
-                        change = difference("", &self.value(setting));
+                        change = difference("", &self.value(setting, look));
                     }
                 }
             }
             if let Offer::Stays(why) = self.offer(&person, &folder, look, &step.work)
-                && !is_in
+                && !is_done
             {
                 shown.state = GalleryStepState::Failed;
                 shown.outcome = visible(&format!("{why}, so it stays as it is."));
                 return shown;
             }
-            let before = match &own {
-                Some(own) if !is_same => self.before(own, look, at),
-                _ => Before::Nothing,
-            };
+            let before =
+                own_before.map_or(Before::Nothing, |own| self.before(own, look, at, &comes));
             renew(before, &mut change, &mut shown.why);
             shown.difference = visible(&change);
             shown.state = match (&step.work, outcome) {
                 (Work::Run { .. }, Some(outcome)) if outcome.is_ok => GalleryStepState::Done,
                 (Work::Run { .. }, Some(_)) => GalleryStepState::Failed,
-                (Work::Copy { .. } | Work::Setting(_), _) if is_in => GalleryStepState::Done,
-                _ => GalleryStepState::Waiting,
+                _ if is_done => GalleryStepState::Done,
+                _ => waits.map_or(GalleryStepState::Waiting, waiting),
             };
             shown.outcome = outcome.map(|one| one.text.clone()).unwrap_or_default();
             shown
         });
         let mut steps: Vec<GalleryStep> = steps.collect();
-        let scripts = pending.iter().filter(|one| one.step.is_none());
+        let scripts = pending.iter().filter(|one| one.is_of_script());
         // One that was allowed is made with the rest, and is told in the notes then.
-        let scripts = scripts.filter(|one| !is_same || new.contains(&one.id));
+        let scripts = scripts.filter(|one| {
+            let path = one
+                .path
+                .strip_prefix(&self.places.home)
+                .unwrap_or(&one.path);
+            let now = self.changed(&Without::nothing(), &built, &path.to_string_lossy());
+            !is_same || new.contains(&one.id) || !matches!(now, Ok(None))
+        });
         steps.extend(scripts.map(|one| GalleryStep {
             title: "Change a file of yours as its script asks".to_owned(),
             why: "The script got a copy of this file and changed that.".to_owned(),
@@ -356,23 +453,19 @@ impl Setups {
                 Err(_) => one.path.display().to_string(),
             },
             difference: visible(&one.difference),
-            state: match new.contains(&one.id) {
-                true => GalleryStepState::Asks,
-                false => GalleryStepState::Waiting,
-            },
+            state: waiting(one),
             ..GalleryStep::default()
         }));
         steps
     }
 }
 
-/// Where the entry keeps its copy of a folder that it puts there.
-pub(super) fn own_copy(own: &Journal, to: &Place) -> Option<PathBuf> {
+/// Where a version keeps its copy of a folder that it puts there.
+pub(super) fn own_copy(built: &Path, to: &Place) -> Option<PathBuf> {
     let (Place::Home(below) | Place::App(below)) = to else {
         return None;
     };
-    let files = own.folder().join("files");
-    Some(files.join(below.trim_end_matches('/')))
+    Some(built.join("files").join(below.trim_end_matches('/')))
 }
 
 /// Whether a folder of the person has something by a name of the entry's folder.

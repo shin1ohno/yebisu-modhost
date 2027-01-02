@@ -4,6 +4,7 @@
 //! up the first two, and while one is built the others can be read and used.
 
 mod before;
+mod bring;
 mod card;
 mod coming;
 mod difference;
@@ -15,6 +16,7 @@ mod made;
 mod merge;
 mod pages;
 mod pictures;
+mod placing;
 pub mod refresh;
 mod runner;
 mod setup;

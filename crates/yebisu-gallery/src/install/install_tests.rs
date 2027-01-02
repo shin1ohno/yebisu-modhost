@@ -310,7 +310,7 @@ fn what_changed_meanwhile_is_seen() -> Test {
     world.add_mod("me__notes", "notes", "export default 1")?;
     world.add_mod("you__notes", "notes", "export default 2")?;
     let plan = world.plan("me__notes", Kind::Mod, &[])?;
-    let ready = || home.stage(&plan, &world.shipped, Docking::Never, &Made::new());
+    let ready = || home.stage(&plan, &world.shipped, Docking::Never, Known::default());
     let old = ready()?;
     install(&world, &home, "you__notes")?;
     assert_eq!(home.put(&old)?, None);
@@ -325,6 +325,66 @@ fn what_changed_meanwhile_is_seen() -> Test {
     let again = ready()?;
     assert!(home.mod_folder("notes-me").exists());
     assert_eq!(home.put(&again)?, Some(record));
+    Ok(())
+}
+
+/// The names stand on the card and in what goes elsewhere, so they are known before, and
+/// an entry keeps them.
+#[test]
+fn names_are_known_before_and_kept() -> Test {
+    let world = World::new()?;
+    let home = home(&world)?;
+    world.add_mod("me__notes", "notes", "export default 1")?;
+    world.add_mod("you__notes", "notes", "export default 2")?;
+    world.add_mod("she__notes", "notes", "export default 1")?;
+    install(&world, &home, "me__notes")?;
+    let names = |repository: &str, known: Known<'_>| -> Test<Option<String>> {
+        let plan = world.plan(repository, Kind::Mod, &[])?;
+        Ok(home.names(&plan, &world.shipped, known)?.remove("notes"))
+    };
+    let before = seen(&home)?;
+    let other = names("you__notes", Known::default())?;
+    assert_eq!(other.as_deref(), Some("notes-you"));
+    // The same files are shared, unless a command could still change them.
+    let same = names("she__notes", Known::default())?;
+    assert_eq!(same.as_deref(), Some("notes"));
+    let made = Made::new();
+    let known = Known {
+        made: Some(&made),
+        ..Known::default()
+    };
+    assert_eq!(names("she__notes", known)?.as_deref(), Some("notes-she"));
+    assert_eq!(seen(&home)?, before);
+
+    // While the first one is away, the other one keeps its name, if that is free.
+    home.remove("me__notes")?;
+    let had = Names::from([("notes".to_owned(), "notes-you".to_owned())]);
+    let known = Known {
+        names: Some(&had),
+        ..Known::default()
+    };
+    assert_eq!(names("you__notes", known)?.as_deref(), Some("notes-you"));
+    put(home.path(), "mods/notes-you/main.js", "the person's")?;
+    assert_eq!(names("you__notes", known)?.as_deref(), Some("notes"));
+    Ok(())
+}
+
+/// What belongs to an entry elsewhere comes after its files. If that is cut, all goes.
+#[test]
+fn what_was_never_finished_is_undone() -> Test {
+    let world = World::new()?;
+    let home = home(&world)?;
+    world.add_mod("me__notes", "notes", "export default 1")?;
+    let plan = world.plan("me__notes", Kind::Mod, &[])?;
+    for is_finished in [false, true] {
+        let staged = home.stage(&plan, &world.shipped, Docking::Never, Known::default())?;
+        home.put(&staged)?.ok_or("it changed")?;
+        if is_finished {
+            home.finish("me__notes")?;
+        }
+        assert_eq!(home.repair()?.is_empty(), is_finished);
+        assert_eq!(home.mod_folder("notes").exists(), is_finished);
+    }
     Ok(())
 }
 

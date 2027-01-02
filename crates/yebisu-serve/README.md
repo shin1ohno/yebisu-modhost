@@ -84,6 +84,12 @@ plans and installs; this crate decides when.
   where a step runs or copies something. It is computed anew before every installation. The app home never holds files of an entry
   that is not approved, is stopped or was removed: `serve` checks that before it starts
   the window, so a crash between two writes changes nothing.
+- **An update is all or nothing** (`gallery/bring.rs`). What can be checked, such as a name
+  that is taken, is checked before the card is made. The steps of the new version run in a
+  folder of their own, and the state names the old one until everything of the new one is
+  in. So a failure, a `stop` or the end of `serve` leaves the old one, or brings it back at
+  the next start from its commit; if that cannot be, the state says why and the page and
+  the card of the entry tell it.
 - **Approved code has the full power of the person.** There is no sandbox. The statement
   the iPad shows says so.
 - **Updating, stopping and removing end the window**, because Herdr cannot unload code.
@@ -106,8 +112,14 @@ Some entries need more than their files. `yebisu-gallery` finds the steps, the a
 `gallery/setup.rs` does them once. `gallery/card.rs` says what they would do and how they
 stand.
 
-- Each entry has a folder in `setups`: `work` with a copy of its repository, `home`, which
-  is the `HOME` of its commands, `log.txt`, `done.json`, `journal.json` and `backup`.
+- Each entry has a folder in `setups` with `journal.json`, which lists what it has in the
+  person's folders, `backup` with copies for that list, and `kept`. Each version has a folder
+  in it by its hash: `work` with a copy of its repository, `home`, which is the `HOME` of its
+  commands, `files`, `log.txt` and `done.json`. Only the one that is installed stays.
+- `kept` (`gallery/kept.rs`) has what the person had before the entry came and what could not
+  be put back, because somebody changed or deleted it since. A note names each of these files,
+  so nothing here deletes them again, also when the entry is removed. The same counts for
+  `both-status-lines.sh` where the person built it into a line of their own.
 - A command runs as the person, without a terminal and with a time limit. On Linux
   `keep-step` lets no program below it get more rights, and ends all of them with it. On
   macOS `sudo` and the like are only stand-ins that refuse. `stop` and `remove` end it, and
@@ -125,7 +137,11 @@ stand.
 - An update takes the old version back first. So its card, and what its commands get of the
   person's files, are worked out from these files without the old version
   (`gallery/without.rs`). What is another one than the old version has there is shown as such
-  (`gallery/before.rs`), and only `placed.json` says that a step is done, for one content.
+  (`gallery/before.rs`), whatever brought the old one: a file, a folder, a script or a setting.
+- A step is done if `placed.json` says so for this content and it lies there now. If the
+  content is approved and a change of it to a file of the person is not, it asks.
+- The card has the names that the mods get here, so a hook stands there as it is written. An
+  entry keeps its names over updates and while it is stopped.
 
 It is no isolation. A command has the person's full rights and can write anywhere by an
 absolute path; `HOME` only leads well-behaved ones aside.
@@ -148,7 +164,9 @@ describes its view once. That says nothing about whether it works well.
 (`tests/support/window.rs`) and a gallery made on the spot: `tests/attach.rs` the link and
 crashes, `tests/gallery.rs` approval, updates, stopping, removing and work without a
 network, `tests/setup.rs` setup steps, `tests/untrusted.rs` entries that mean harm,
-`tests/update.rs` the card of an update, `tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
+`tests/update.rs` the card of an update, `tests/whole.rs` updates that fail or are cut,
+`tests/again.rs` the state of each step, `tests/kept.rs` what is kept for the person,
+`tests/ipad.rs` the same link with yebisu's own `yebisu-scene-client`.
 
 `examples/drive.rs` does it with the real window, the real index and entries of the
 gallery; it runs their code, so use it in a sandbox. On 2026-12-25, on Linux with

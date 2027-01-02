@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, disk, index::Listed, place::Kind};
+use crate::{Result, disk, index::Listed, install::Names, place::Kind};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,6 +41,12 @@ pub struct Installed {
     pub layout_files: Vec<String>,
     /// The commits of other repositories that parts of it come from.
     pub others: BTreeMap<String, String>,
+    /// The names that its mods got, which it keeps while it is stopped.
+    #[serde(skip_serializing_if = "Names::is_empty")]
+    pub mods: Names,
+    /// Why it does not run although nobody stopped it, in words for the person.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub trouble: String,
 }
 
 impl Installed {
@@ -57,6 +63,8 @@ impl Installed {
             stars: entry.stars,
             layout_files: entry.layout_files.clone(),
             others,
+            mods: Names::new(),
+            trouble: String::new(),
         }
     }
 

@@ -103,15 +103,13 @@ pub fn item(client: &mut Client, key: &str) -> Test<GalleryItem> {
 pub fn until_made(host: &Host, client: &mut Client, name: &str) -> Test<PathBuf> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {
-        for entry in fs::read_dir(host.state("setups"))
-            .into_iter()
-            .flatten()
-            .flatten()
+        let mut made = host.versions().into_iter();
+        if let Some(path) = made
+            .by_ref()
+            .map(|version| version.join("home").join(name))
+            .find(|path| path.exists())
         {
-            let path = entry.path().join("home").join(name);
-            if path.exists() {
-                return Ok(path);
-            }
+            return Ok(path);
         }
         client.watch(Duration::from_millis(50))?;
     }

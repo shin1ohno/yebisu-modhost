@@ -28,6 +28,8 @@ pub const MOST_BYTES: u64 = 4 << 20;
 const FILE: &str = "journal.json";
 /// Copies of files as they were, each for as long as the change is there.
 const BACKUP: &str = "backup";
+/// What belongs to the list of changes in the folder of an entry.
+pub(super) const OWN: [&str; 2] = [FILE, BACKUP];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -187,10 +189,6 @@ impl Journal {
         self.kept.0.is_empty()
     }
 
-    pub fn folder(&self) -> &Path {
-        &self.folder
-    }
-
     /// Where it is written down.
     pub fn file(&self) -> PathBuf {
         self.folder.join(FILE)
@@ -233,10 +231,21 @@ impl Journal {
 
     /// Its links that are there, and where they lead.
     pub(super) fn links(&self) -> impl Iterator<Item = (&Path, &Path)> {
+        let all = self.all_links();
+        all.filter(|(at, to)| fs::read_link(at).is_ok_and(|now| now == *to))
+    }
+
+    /// Whether a link leads to a copy that the entry keeps of one of its own folders, and
+    /// not to what a script made.
+    pub(super) fn is_copy(&self, leads: &Path) -> bool {
+        let below = leads.strip_prefix(&self.folder);
+        below.is_ok_and(|below| below.iter().take(2).any(|part| part == "files"))
+    }
+
+    /// Those that wait or were taken away too.
+    pub(super) fn all_links(&self) -> impl Iterator<Item = (&Path, &Path)> {
         self.kept.0.iter().filter_map(|change| match change {
-            Change::Link(at, to) if fs::read_link(at).is_ok_and(|now| now == *to) => {
-                Some((at.as_path(), to.as_path()))
-            }
+            Change::Link(at, to) => Some((at.as_path(), to.as_path())),
             _ => None,
         })
     }

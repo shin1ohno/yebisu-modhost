@@ -14,8 +14,8 @@ gallery. [`yebisu-serve`](../yebisu-serve/README.md) decides when anything is in
 | `setup` | what an entry needs beside its files: the steps with their whole commands, what only the person can do, what is left out and why |
 | `packages` | the command that installs a missing program on this host, by the package manager it has |
 | `content` | the hash an approval names, of every file that would be installed |
-| `state` | what is approved, installed and stopped |
-| `install` | into Herdr's app home and out again; every file in one step, and an installation cut short is undone |
+| `state` | what is approved, installed and stopped, the names its mods have here, and why it does not run if nobody stopped it |
+| `install` | the names its mods get here, before anything is written; into Herdr's app home and out again; every file in one step, and what was never called finished is undone |
 
 Everything in an index or a repository is untrusted. Names that could leave a folder or
 become an option are refused, links that lead out of a repository are taken out of it when

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use yebisu_gallery::{install::Made, is_same, remove};
 
 use super::{entry::Look, journal::there, runner::Runner, setup::SEEDS, without::Without};
-use crate::{Error, Result};
+use crate::{Error, Result, places::Places};
 
 /// Herdr's folder in an entry's own home folder. Scripts that do not ask take this one.
 pub const APP: &str = ".config/herdr-app";
@@ -166,21 +166,29 @@ pub fn leads_to_entry(path: &Path, setups: &Path) -> bool {
 
 /// One look at what the steps of an entry made.
 pub struct Search<'a> {
-    /// The entry's own folder.
-    pub folder: &'a Path,
-    pub look: &'a Look,
-    /// The person's home folder.
-    pub person: &'a Path,
-    pub runner: &'a Runner,
+    /// Of the version whose steps ran.
+    folder: &'a Path,
+    /// Of its entry, with the list of what the version before put where.
+    entry: &'a Path,
+    look: &'a Look,
+    places: &'a Places,
+    runner: &'a Runner,
     names: usize,
 }
 
 impl<'a> Search<'a> {
-    pub fn new(folder: &'a Path, look: &'a Look, person: &'a Path, runner: &'a Runner) -> Self {
+    pub fn new(
+        folder: &'a Path,
+        entry: &'a Path,
+        look: &'a Look,
+        places: &'a Places,
+        runner: &'a Runner,
+    ) -> Self {
         Self {
             folder,
+            entry,
             look,
-            person,
+            places,
             runner,
             names: 0,
         }
@@ -248,8 +256,8 @@ impl<'a> Search<'a> {
     fn left(&mut self, home: &Path) -> Result<Vec<Left>> {
         // What the version before put there is not the person's, and goes before this
         // one comes in.
-        let person = Without::new(self.folder);
-        let setups = self.folder.parent().unwrap_or(self.folder);
+        let person = Without::new(self.entry);
+        let setups = self.places.setups();
         let mut out = Vec::new();
         let mut open = vec![String::new()];
         while let Some(below) = open.pop() {
@@ -261,11 +269,11 @@ impl<'a> Search<'a> {
                 if NO_RESULT.contains(&path.as_str()) {
                     continue;
                 }
-                let real = self.person.join(&path);
+                let real = self.places.home.join(&path);
                 let is_new = !person.is_there(&real);
                 let is_open = match is_new {
                     true => is_shared(&path),
-                    false => person.is_folder(&real) && !leads_to_entry(&real, setups),
+                    false => person.is_folder(&real) && !leads_to_entry(&real, &setups),
                 };
                 if is_folder && is_open {
                     open.push(path);

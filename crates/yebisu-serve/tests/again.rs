@@ -1,0 +1,242 @@
+//! The state of a step follows from what lies there now and from what is allowed now, not
+//! from what happened once. And what the card says is what will be written.
+
+mod support;
+
+use std::fs;
+
+use serde_json::json;
+use yebisu_scene_wire::{GalleryAnswer, GalleryAsk, GalleryFacts, GalleryStep, GalleryStepState};
+
+use support::{
+    Host,
+    client::{Client, Test},
+    put,
+    steps::{RUNS, adds, approve, bring, entry, install, item, notes, read, remove},
+};
+
+/// The stand-in. `yebisu-window` of the test host is a script that runs it.
+#[test]
+#[ignore = "is a program of the other tests"]
+fn window_program() {
+    if std::env::var_os("YEBISU_REMOTE").is_some()
+        && let Err(error) = support::window::run()
+    {
+        eprintln!("the stand-in failed: {error}");
+        std::process::exit(9);
+    }
+}
+
+const LOADS: &str = "curl -s https://127.0.0.1:1/x\n";
+const DEPLOY: &str = "~/.local/bin/deploy";
+const SETTINGS: &str = "~/.claude/settings.json";
+const SKILL: &str = "~/.claude/skills/notes";
+
+/// A script that adds to the notes of the agent, a program, a skill and a hook.
+fn publish(host: &mut Host, name: &str, word: &str) -> Test<String> {
+    let hook = json!({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": format!("echo {word}-hook")}
+    ]}]}});
+    let recipe = format!(
+        "{RUNS}\n```sh\ncp tool.sh ~/.local/bin/deploy\ncp -r skill ~/.claude/skills/notes\n```\n\n{}",
+        adds(&hook)
+    );
+    let script = format!("{LOADS}echo {word} >> ~/.claude/CLAUDE.md\n");
+    let (tool, skill) = (format!("echo {word}\n"), format!("{word}\n"));
+    let files = [
+        ("install.sh", script.as_str()),
+        ("tool.sh", &tool),
+        ("skill/SKILL.md", &skill),
+    ];
+    entry(host, name, &recipe, &files)
+}
+
+fn details(client: &mut Client, key: &str) -> Test<Box<GalleryFacts>> {
+    let key = key.to_owned();
+    match client.gallery(GalleryAsk::Details { key })?.0 {
+        GalleryAnswer::Details { facts, .. } => Ok(facts),
+        other => Err(format!("no details: {other:?}").into()),
+    }
+}
+
+fn step<'a>(facts: &'a GalleryFacts, file: &str) -> Test<&'a GalleryStep> {
+    let step = facts.steps.iter().find(|step| step.file == file);
+    Ok(step.ok_or_else(|| format!("no step for {file}: {:?}", facts.steps))?)
+}
+
+/// Installs without a yes, because nothing is asked.
+fn again(host: &mut Host, client: Client, key: &str) -> Test<(Client, Vec<String>)> {
+    let mut client = client;
+    let ask = GalleryAsk::Install {
+        key: key.to_owned(),
+    };
+    let notes = notes(client.gallery(ask)?.0)?;
+    // It came in again, so the window ended, and with it the link.
+    Ok((host.attach()?, notes))
+}
+
+/// An entry with everything of it in place, that of its script too.
+fn all_in(host: &mut Host) -> Test<(Client, String)> {
+    put(&host.path("home/.claude/CLAUDE.md"), "mine\n")?;
+    let key = publish(host, "notes", "first")?;
+    let mut client = host.attach()?;
+    bring(&mut client, &key)?;
+    let card = install(&mut client, &key)?;
+    approve(&mut client, &key, &card)?;
+    let mut client = host.attach()?;
+    let facts = details(&mut client, &key)?;
+    assert!(facts.approved, "{:?}", facts.steps);
+    for step in &facts.steps {
+        assert_eq!(step.state, GalleryStepState::Done, "{step:?}");
+    }
+    Ok((client, key))
+}
+
+/// The person wrote something of their own in its place, or another entry did.
+#[test]
+fn what_would_be_written_over_is_asked_for() -> Test {
+    for by_entry in [false, true] {
+        let mut host = Host::new()?;
+        let deploy = host.path("home/.local/bin/deploy");
+        let (mut client, key) = all_in(&mut host)?;
+        let other = publish(&mut host, "other", "other")?;
+        let theirs = match by_entry {
+            true => {
+                host.forget_index()?;
+                item(&mut client, &other)?;
+                bring(&mut client, &other)?;
+                "echo other\n"
+            }
+            false => {
+                put(&deploy, "echo mine, by hand\n")?;
+                "echo mine, by hand\n"
+            }
+        };
+        assert_eq!(read(&deploy), theirs);
+        let facts = details(&mut client, &key)?;
+        assert_eq!(step(&facts, DEPLOY)?.state, GalleryStepState::Asks);
+        assert!(!facts.approved);
+
+        let card = install(&mut client, &key)?;
+        let shown = step(&card.facts, DEPLOY)?;
+        assert_eq!(shown.state, GalleryStepState::Asks, "{shown:?}");
+        assert!(shown.difference.contains(&format!("-{}", theirs.trim())));
+        // The rest is there, so nothing of it changes and none of it is asked for.
+        let skill = step(&card.facts, SKILL)?;
+        assert_eq!(skill.state, GalleryStepState::Done, "{skill:?}");
+        assert_eq!(skill.difference, "");
+        let told = approve(&mut client, &key, &card)?;
+        assert_eq!(read(&deploy), "echo first\n");
+        let is_false = |note: &String| note.contains("deploy was changed since and stays");
+        assert!(!told.iter().any(is_false), "{told:?}");
+
+        let mut client = host.attach()?;
+        remove(&mut client, &key)?;
+        assert_eq!(read(&deploy), theirs);
+    }
+    Ok(())
+}
+
+/// What somebody took away since is not done any more. It was allowed, so nobody is asked.
+#[test]
+fn what_is_gone_waits_and_comes_back_without_a_question() -> Test {
+    let mut host = Host::new()?;
+    let (mut client, key) = all_in(&mut host)?;
+    let home = host.path("home");
+    let hook = read(&home.join(".claude/settings.json"));
+    fs::remove_file(home.join(".local/bin/deploy"))?;
+    fs::remove_file(home.join(".claude/skills/notes"))?;
+    put(&home.join(".claude/settings.json"), "{}\n")?;
+    put(&home.join(".claude/CLAUDE.md"), "mine\n")?;
+    let facts = details(&mut client, &key)?;
+    for file in [DEPLOY, SKILL, SETTINGS, "~/.claude/CLAUDE.md"] {
+        let step = step(&facts, file)?;
+        assert_eq!(step.state, GalleryStepState::Waiting, "{step:?}");
+    }
+    let (mut client, _) = again(&mut host, client, &key)?;
+    assert_eq!(read(&home.join(".local/bin/deploy")), "echo first\n");
+    assert_eq!(read(&home.join(".claude/skills/notes/SKILL.md")), "first\n");
+    assert_eq!(read(&home.join(".claude/CLAUDE.md")), "mine\nfirst\n");
+    assert_eq!(read(&home.join(".claude/settings.json")), hook);
+    let facts = details(&mut client, &key)?;
+    let is_done = |step: &GalleryStep| step.state == GalleryStepState::Done;
+    assert!(facts.steps.iter().all(is_done), "{:?}", facts.steps);
+    Ok(())
+}
+
+/// Two entries have a mod of one name. The second one gets another one, and that stands on
+/// its card, in the settings and on the card of each update.
+#[test]
+fn the_card_names_what_will_be_written() -> Test {
+    let mut host = Host::new()?;
+    let publish = |host: &mut Host, name: &str, word: &str| {
+        let command = "sh ~/.config/herdr-app/mods/notes/hook.sh";
+        let hook = json!({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": command}
+        ]}]}});
+        let main = format!("export default '{word}'");
+        let hook_text = format!("echo {name}\n");
+        let recipe = adds(&hook);
+        let files = [
+            ("mods/notes/main.js", main.as_str()),
+            (
+                "mods/notes/mod.json",
+                "{\"title\": \"Notes\", \"place\": \"none\", \"overlay\": {\"width\": 400}}",
+            ),
+            ("mods/notes/hook.sh", &hook_text),
+            ("RECIPE.md", &recipe),
+        ];
+        host.publish("mods", &format!("{name}/notes"), &files)
+    };
+    let one = publish(&mut host, "me", "one")?;
+    let two = publish(&mut host, "you", "two")?;
+    let settings = host.path("home/.claude/settings.json");
+    let mut client = host.attach()?;
+    // The name of the second one was free when it was asked for the first time.
+    let early = install(&mut client, &two)?;
+    let named = |facts: &GalleryFacts, name: &str| -> Test<bool> {
+        let text = &step(facts, SETTINGS)?.difference;
+        Ok(text.contains(&format!("/mods/{name}/hook.sh")))
+    };
+    assert!(named(&early.facts, "notes")?);
+    bring(&mut client, &one)?;
+    assert!(
+        approve(&mut client, &two, &early).is_err(),
+        "another card was approved"
+    );
+    let card = install(&mut client, &two)?;
+    assert!(named(&card.facts, "notes-you")? && !named(&card.facts, "notes")?);
+    approve(&mut client, &two, &card)?;
+    let text = read(&settings);
+    for name in ["notes", "notes-you"] {
+        assert!(text.contains(&format!("/mods/{name}/hook.sh")), "{text}");
+    }
+    let facts = details(&mut client, &two)?;
+    assert!(facts.approved && named(&facts, "notes-you")?);
+
+    // It keeps its name while the other one is away.
+    let stop = |key: &str| GalleryAsk::Stop {
+        key: Some(key.to_owned()),
+    };
+    for key in [&one, &two] {
+        notes(client.gallery(stop(key))?.0)?;
+        client = host.attach()?;
+    }
+    let ask = GalleryAsk::Start {
+        key: Some(two.clone()),
+    };
+    notes(client.gallery(ask)?.0)?;
+    assert!(host.app("mods/notes-you/hook.sh").exists());
+    assert!(read(&settings).contains("/mods/notes-you/hook.sh"));
+
+    publish(&mut host, "you", "two, newer")?;
+    host.forget_index()?;
+    let mut client = host.attach()?;
+    assert!(item(&mut client, &two)?.update);
+    let card = install(&mut client, &two)?;
+    let hook = step(&card.facts, SETTINGS)?;
+    assert!(hook.why.contains("has the same there"), "{hook:?}");
+    approve(&mut client, &two, &card)?;
+    assert!(read(&host.app("mods/notes-you/main.js")).contains("newer"));
+    Ok(())
+}

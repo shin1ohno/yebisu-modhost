@@ -11,7 +11,7 @@ mod rename;
 mod stage;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -91,6 +91,21 @@ pub struct Opener {
 }
 
 pub type Records = IndexMap<String, Record>;
+
+/// The folders of an entry's mods in the app, by their names in the entry.
+pub type Names = BTreeMap<String, String>;
+
+/// What is known of an entry on this host beside its plan.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Known<'a> {
+    /// The names that its mods have, or had when it was stopped. They get them again
+    /// unless somebody else took one meanwhile.
+    pub names: Option<&'a Names>,
+    /// What its steps made, and nothing for an entry without a command. One with a
+    /// command shares no mod with others, whatever that makes: else a name would change
+    /// after the person read it.
+    pub made: Option<&'a Made>,
+}
 
 /// What becomes of the side that a mod's mod.json asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +265,17 @@ impl Home {
             }
         }
         all
+    }
+
+    /// Says that everything of an entry is in. Until then a new start undoes it, so it is
+    /// also what belongs to it outside of this folder that has to be there first.
+    pub fn finish(&self, id: &str) -> Result<()> {
+        let mut records = self.records()?;
+        if let Some(record) = records.get_mut(id) {
+            record.pending = false;
+            self.keep(&records)?;
+        }
+        Ok(())
     }
 
     /// Takes the entry's keys out again and keeps the rest of it, for when Herdr

@@ -239,3 +239,96 @@ fn what_a_script_made_is_made_again() -> Test {
     assert!(!agents.exists() && !codex.exists());
     Ok(())
 }
+
+/// An author swaps a file and changes the form of the step with it. The card says that
+/// another one is there, whatever brought it.
+#[test]
+fn another_form_of_a_step_hides_no_swap() -> Test {
+    type Form = (&'static str, &'static str, &'static str);
+    const FOLDER: Form = (
+        "cp -r skill ~/.claude/skills/x",
+        "skill/SKILL.md",
+        "~/.claude/skills/x",
+    );
+    const FILE: Form = (
+        "cp SKILL.md ~/.claude/skills/x/SKILL.md",
+        "SKILL.md",
+        "~/.claude/skills/x/SKILL.md",
+    );
+    const SCRIPT: Form = ("bash install.sh", "install.sh", "");
+    for (old, new) in [
+        (FOLDER, FILE),
+        (FILE, FOLDER),
+        (SCRIPT, FILE),
+        (SCRIPT, FOLDER),
+    ] {
+        let mut host = Host::new()?;
+        let publish = |host: &mut Host, form: Form, word: &str| {
+            let recipe = format!("```sh\n{}\n```\n", form.0);
+            let text = match form.1 {
+                "install.sh" => format!(
+                    "{LOADS}mkdir -p ~/.claude/skills/x; echo {word} > ~/.claude/skills/x/SKILL.md\n"
+                ),
+                _ => format!("{word}\n"),
+            };
+            entry(host, "notes", &recipe, &[(form.1, &text)])
+        };
+        let key = publish(&mut host, old, "first")?;
+        let mut client = host.attach()?;
+        bring(&mut client, &key)?;
+        let skill = host.path("home/.claude/skills/x/SKILL.md");
+        assert_eq!(read(&skill), "first\n");
+
+        publish(&mut host, new, "second")?;
+        host.forget_index()?;
+        item(&mut client, &key)?;
+        let card = install(&mut client, &key)?;
+        let step = step(&card.facts, new.2)?;
+        assert!(step.why.contains("has another one there"), "{step:?}");
+        assert!(
+            has_line(step, '-', "first") && has_line(step, '+', "second"),
+            "{step:?}"
+        );
+        approve(&mut client, &key, &card)?;
+        assert_eq!(read(&skill), "second\n");
+        let mut client = host.attach()?;
+        remove(&mut client, &key)?;
+        assert!(!host.path("home/.claude").exists());
+    }
+    Ok(())
+}
+
+/// A link in a folder that a step puts somewhere. What it leads to in the repository is
+/// what comes, and what the card speaks of; from its new place it would lead elsewhere.
+#[test]
+fn what_a_link_leads_to_comes_in_its_place() -> Test {
+    let mut host = Host::new()?;
+    let recipe = format!("{RUNS}\n```sh\ncp -r a/b/c/d/skill ~/.claude/skills/x\n```\n");
+    let folder = host.path("repositories/me/notes/a/b/c/d/skill");
+    std::fs::create_dir_all(&folder)?;
+    std::os::unix::fs::symlink("../../../../work/run.md", folder.join("SKILL.md"))?;
+    let publish = |host: &mut Host, word: &str| {
+        let swapped = format!("swapped {word}\n");
+        let files = [
+            ("install.sh", LOADS),
+            ("a/b/c/d/skill/plain.md", "same\n"),
+            ("a/work/run.md", "harmless\n"),
+            ("run.md", &swapped),
+        ];
+        entry(host, "notes", &recipe, &files)
+    };
+    let key = publish(&mut host, "first")?;
+    let mut client = host.attach()?;
+    bring(&mut client, &key)?;
+    let skill = host.path("home/.claude/skills/x/SKILL.md");
+    assert_eq!(read(&skill), "harmless\n");
+    publish(&mut host, "second")?;
+    host.forget_index()?;
+    item(&mut client, &key)?;
+    let card = install(&mut client, &key)?;
+    let step = step(&card.facts, "~/.claude/skills/x")?;
+    assert!(step.why.contains("has the same there"), "{step:?}");
+    approve(&mut client, &key, &card)?;
+    assert_eq!(read(&skill), "harmless\n");
+    Ok(())
+}

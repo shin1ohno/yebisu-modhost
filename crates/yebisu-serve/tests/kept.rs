@@ -118,6 +118,11 @@ fn what_a_note_named_is_there_whatever_comes_next() -> Test {
                 assert!(!notes.iter().any(is_false), "{notes:?}");
                 assert_eq!(read(&deploy), "echo second\n");
             }
+            if *step == "remove" {
+                // Whoever removes it hears where their files are, whatever came before.
+                let is_told = |note: &String| note.contains("never deletes them");
+                assert!(notes.iter().any(is_told), "{notes:?}");
+            }
             said.extend(notes);
             client = host.attach()?;
         }

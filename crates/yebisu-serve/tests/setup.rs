@@ -287,9 +287,7 @@ fn a_step_that_worked_never_runs_again() -> Test {
     approve(&mut client, &key, &more)?;
     let text = fs::read_to_string(host.path("home/.claude/settings.json"))?;
     assert!(text.contains("\"y\""), "{text}");
-    let setups = fs::read_dir(host.state("setups"))?;
-    let folders: Vec<_> = setups.flatten().map(|entry| entry.path()).collect();
-    let runs = fs::read_to_string(folders[0].join("work/install.sh.runs"))?;
+    let runs = fs::read_to_string(host.versions()[0].join("work/install.sh.runs"))?;
     assert_eq!(runs, "run\n");
     Ok(())
 }
@@ -315,13 +313,8 @@ fn stopping_ends_a_step() -> Test {
     let ask = GalleryAsk::Approve { key, hash };
     client.send(yebisu_scene_wire::ClientControl::Gallery { id: 900, ask })?;
     let started = || {
-        let setups = fs::read_dir(host.state("setups"))
-            .into_iter()
-            .flatten()
-            .flatten();
-        setups
-            .into_iter()
-            .any(|entry| entry.path().join("home/.started").exists())
+        let mut versions = host.versions().into_iter();
+        versions.any(|version| version.join("home/.started").exists())
     };
     while !started() {
         client.watch(Duration::from_millis(100))?;
