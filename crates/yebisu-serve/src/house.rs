@@ -308,6 +308,8 @@ impl Guide {
         // A picture of an earlier window ties the client to its frame numbers; it
         // has to dial anew for those of another one.
         let mut has_said_hello = false;
+        // A client that no window had yet sees the last picture of an earlier one.
+        let mut is_new = true;
         let mut said = None;
         let mut last = 0;
         loop {
@@ -328,13 +330,17 @@ impl Guide {
                             continue;
                         }
                         last = count;
-                        has_said_hello = true;
+                        (has_said_hello, is_new) = (true, false);
                         let memory = self.house.album.leave(self.client.id);
                         self.client.lead_here(memory);
                         continue;
                     }
-                    // It listened a moment ago, so it ends.
+                    // It listened a moment ago, so it ends, and the state says so
+                    // soon. The last picture waits for that: with it this window
+                    // would look like the next one, which ends the connection.
+                    self.say_hello(&mut has_said_hello);
                     thread::sleep(Duration::from_millis(100));
+                    continue;
                 }
                 // It is there again: the client dials anew and sees it.
                 State::Ready(count) if count != last => return self.client.close_after_answers(),
@@ -347,15 +353,20 @@ impl Guide {
                 }
                 State::GivenUp(_) | State::Changing | State::Down => {}
             }
-            if !has_said_hello {
-                has_said_hello = true;
-                self.client.send(&HostControl::Hello {
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                    herdr: self.house.herdr.clone(),
-                    wire: VERSION,
-                });
+            self.say_hello(&mut has_said_hello);
+            if std::mem::take(&mut is_new) {
                 self.house.show_last(&self.client);
             }
+        }
+    }
+
+    fn say_hello(&self, has_said_it: &mut bool) {
+        if !std::mem::replace(has_said_it, true) {
+            self.client.send(&HostControl::Hello {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                herdr: self.house.herdr.clone(),
+                wire: VERSION,
+            });
         }
     }
 

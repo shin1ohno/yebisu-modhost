@@ -144,6 +144,32 @@ fn a_kept_picture_is_closed_once_the_client_has_it() -> Test {
     host.attach()?.until_text("layout main: 0 taps")
 }
 
+/// Between the moment a window stops to listen and the one it has ended, it is not
+/// the next window: who comes then sees its last picture and stays.
+#[test]
+fn a_window_that_still_ends_is_not_the_next_one() -> Test {
+    let mut host = Host::new()?;
+    let mut client = host.attach()?;
+    client.until_text("layout main: 0 taps")?;
+    host.slow_down()?;
+    let closed = HostControl::Closed { win: 1 };
+    client.tap("hang up")?;
+    client.until("the end of the window", |client| {
+        client.heard.contains(&closed)
+    })?;
+    let mut other = host.attach()?;
+    other.until("a hello", |other| !other.heard.is_empty())?;
+    other.until_text("layout main: 0 taps")?;
+    other.until("the end of the window", |other| {
+        other.heard.contains(&closed)
+    })?;
+    other.watch(Duration::from_millis(500))?;
+    assert!(!other.is_over, "{:?}", other.heard);
+    other.until("the next window", |other| other.is_over)?;
+    assert!(!other.heard.iter().any(is_error), "{:?}", other.heard);
+    host.attach()?.until_text("layout main: 0 taps")
+}
+
 /// The last picture and the first one of a window that comes up now have the same
 /// number, so one client never gets both.
 #[test]

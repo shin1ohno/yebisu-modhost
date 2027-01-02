@@ -6,11 +6,13 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Write},
+    net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
     process::Command,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -176,6 +178,13 @@ impl Fake {
                 if line.is_some_and(|line| line == "crash") {
                     std::process::exit(3);
                 }
+                if line.is_some_and(|line| line == "hang up") {
+                    // As one that takes its time to end: nobody reaches it.
+                    fs::remove_file(env("YEBISU_REMOTE")?)?;
+                    stream.shutdown(Shutdown::Both)?;
+                    thread::sleep(Duration::from_secs(1));
+                    std::process::exit(3);
+                }
                 if let Some(line) = line {
                     let name = line.split(':').next().unwrap_or_default();
                     *self.screen().taps.entry(name.to_owned()).or_default() += 1;
@@ -195,7 +204,7 @@ impl Fake {
             .iter()
             .map(|name| format!("{name}: {} taps", taps(name)))
             .collect();
-        lines.push("crash".to_owned());
+        lines.extend(["crash", "hang up"].map(str::to_owned));
         lines
     }
 
