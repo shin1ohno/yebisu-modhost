@@ -245,6 +245,7 @@ impl Reader {
             let mut setup = setup::find(&plan, &root, &entry.repository);
             let needed = needed::steps(&plan, &setup, &root);
             setup.steps.extend(needed);
+            setup.left_out.extend(needed::left_out(&plan));
             setup
         })?;
         let mut hash = content_hash(&plan)?;

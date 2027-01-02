@@ -1,6 +1,7 @@
 //! Files of an entry beside its mods that its code starts or reads from Herdr's folder: a
-//! folder `bin`, a helper, a library. Who copies an entry by hand copies these too. Each
-//! becomes a step, so the card names it, the approval covers it and it goes with the entry.
+//! folder `bin`, a helper, a library, and Herdr's list of programs with its pictures. Who
+//! copies an entry by hand copies these too. Each becomes a step, so the card names it, the
+//! approval covers it and it goes with the entry.
 
 use std::{
     collections::BTreeSet,
@@ -13,6 +14,7 @@ use yebisu_gallery::{
     place::{
         Plan,
         files::names,
+        json,
         text::{Pattern, tail},
     },
     setup::{Place, Setup, Step, Work, settings::app_home::is_document},
@@ -47,6 +49,10 @@ const OTHERS: [&str; 20] = [
     "tests",
     "themes",
 ];
+/// Herdr's list of programs. It comes as a whole, and adds to the one of the person.
+const PROGRAMS: &str = "programs.json";
+/// What the author set in Herdr, and what the mods saved there. Nobody asked for that.
+const OF_THE_AUTHOR: [&str; 2] = ["settings.json", "shared.json"];
 /// What a folder has that is an entry of its own.
 const OF_AN_ENTRY: [&str; 5] = ["RECIPE.md", "layouts", "mod.json", "mods", "recipe.md"];
 
@@ -181,6 +187,35 @@ fn below(path: &Path, root: &Path) -> Vec<String> {
     files.filter_map(|file| text(&file.path)).collect()
 }
 
+/// Herdr's list of programs beside the mods, unless a script of the entry sees to it.
+fn programs(plan: &Plan, setup: &Setup, root: &Path) -> Option<Value> {
+    let path = plan.base.join(PROGRAMS);
+    let list = json::load(&path)?;
+    let is_list = list.get("programs").is_some_and(Value::is_object);
+    let is_seen_to = setup.steps.iter().any(|step| match &step.work {
+        Work::Run {
+            script,
+            folder: Place::Repository(folder),
+            ..
+        } => {
+            let folder = root.join(folder);
+            let words = script.split_whitespace();
+            let mut files = words.filter_map(|word| text(&folder.join(word.trim_matches('\''))));
+            files.any(|text| text.contains(PROGRAMS))
+        }
+        _ => false,
+    });
+    (is_list && !is_seen_to).then_some(list)
+}
+
+/// What lies beside the mods as in Herdr's folder and does not come, with the reason.
+pub(super) fn left_out(plan: &Plan) -> Vec<String> {
+    let all = OF_THE_AUTHOR.iter();
+    let all = all.filter(|name| json::load_dict(&plan.base.join(name)).is_some());
+    all.map(|name| format!("{name}: has what its author set in Herdr, and yours stays as it is"))
+        .collect()
+}
+
 /// The steps that bring them. `root` has the files of the repository.
 pub(super) fn steps(plan: &Plan, setup: &Setup, root: &Path) -> Vec<Step> {
     let mut folders: Vec<PathBuf> = vec![plan.base.clone()];
@@ -202,6 +237,24 @@ pub(super) fn steps(plan: &Plan, setup: &Setup, root: &Path) -> Vec<Step> {
     };
     let mut out = Vec::new();
     let mut new = texts(plan, setup, root);
+    let list = programs(plan, setup, root).filter(|_| !has(&comes, PROGRAMS));
+    if let Some(list) = &list
+        && let Ok(own) = plan.base.join(PROGRAMS).strip_prefix(root)
+    {
+        // Its pictures have their places in Herdr's folder.
+        let all = strings(list).into_iter();
+        let all = all.filter(|one| one.contains('/') && !one.starts_with(['/', '~']));
+        new.extend(all.map(|one| format!("\"~/.config/herdr-app/{one}\"")));
+        comes.insert(PROGRAMS.to_owned());
+        out.push(Step {
+            title: format!("Put {} at Herdr's folder/{PROGRAMS}", own.display()),
+            why: "It is Herdr's list of programs. Those in yours stay as they are.".to_owned(),
+            work: Work::Copy {
+                from: Place::Repository(own.to_string_lossy().into_owned()),
+                to: Place::App(PROGRAMS.to_owned()),
+            },
+        });
+    }
     let mut length = 0;
     for _ in 0..MOST_ROUNDS {
         let mut named = BTreeSet::new();
@@ -253,7 +306,7 @@ pub(super) fn steps(plan: &Plan, setup: &Setup, root: &Path) -> Vec<Step> {
             comes.insert(to.to_owned());
             out.push(Step {
                 title: format!("Put {} at Herdr's folder/{to}", own.display()),
-                why: format!("Its code looks for {path} there."),
+                why: format!("The entry looks for {path} there."),
                 work: Work::Copy {
                     from: Place::Repository(own.to_string_lossy().into_owned()),
                     to: Place::App(to.to_owned()),

@@ -531,3 +531,60 @@ fn files_beside_the_mods_that_the_code_looks_for_come_too() -> Test {
     assert_eq!(host.app_files()?, before);
     Ok(())
 }
+
+/// Nobody says what to do with the files that lie beside the mods as in Herdr's folder.
+#[test]
+fn a_list_of_programs_comes_with_its_pictures_and_settings_are_named() -> Test {
+    let mut host = Host::new()?;
+    let list = "{\"programs\": {\"notes\": {\"icon\": \"my-icons/notes.svg\", \"run\": [\"notes\"]}, \"mine\": {\"run\": [\"no\"]}}}";
+    let more = [
+        ("programs.json", list),
+        ("my-icons/notes.svg", "<svg/>"),
+        ("settings.json", "{\"zoom\": 2}"),
+        ("other-icons/a.svg", "<svg/>"),
+    ];
+    let key = entry(&mut host, "notes", "Notes.", &more)?;
+    let mut client = host.attach()?;
+    client.until_text("layout main")?;
+    let mine = "{\n  \"programs\": {\n    \"mine\": {\n      \"run\": [\n        \"mine\"\n      ]\n    }\n  }\n}\n";
+    put(&host.app("programs.json"), mine)?;
+    let before = host.app_files()?;
+    let card = install(&mut client, &key)?;
+    let steps = card.facts.steps.iter();
+    let files: Vec<&str> = steps.map(|step| step.file.as_str()).collect();
+    assert_eq!(
+        files,
+        ["Herdr's folder/programs.json", "Herdr's folder/my-icons"]
+    );
+    let out = &card.facts.left_out;
+    assert!(
+        out.iter().any(|one| one.starts_with("settings.json: ")),
+        "{out:?}"
+    );
+    approve(&mut client, &key, &card)?;
+    let all = read(&host.app("programs.json"));
+    assert!(
+        all.contains("my-icons/notes.svg") && !all.contains("\"no\""),
+        "{all}"
+    );
+    assert_eq!(read(&host.app("my-icons/notes.svg")), "<svg/>");
+    remove(&mut client, &key)?;
+    assert_eq!(host.app_files()?, before);
+    Ok(())
+}
+
+/// A script that says what becomes of the list has it in its hands.
+#[test]
+fn a_list_of_programs_that_a_script_sees_to_is_left_to_that() -> Test {
+    let mut host = Host::new()?;
+    let list = "{\"programs\": {\"notes\": {\"run\": [\"notes\"]}}}";
+    let script = "mkdir -p ~/.claude/notes\ncp programs.json ~/.config/herdr-app/programs.json\n";
+    let more = [("programs.json", list), ("install.sh", script)];
+    let key = entry(&mut host, "notes", RUNS, &more)?;
+    let mut client = host.attach()?;
+    let card = install(&mut client, &key)?;
+    assert_eq!(card.facts.steps.len(), 1, "{:?}", card.facts.steps);
+    approve(&mut client, &key, &card)?;
+    assert_eq!(read(&host.app("programs.json")), list);
+    Ok(())
+}
